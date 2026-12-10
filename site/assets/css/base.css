@@ -143,6 +143,8 @@ select { appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmln
 .st-sinal { background: var(--warn-bg); color: var(--warn); border: 1px dashed var(--warn); }
 .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; background: var(--c, var(--primary)); }
 .avatar { display: inline-grid; place-items: center; border-radius: 50%; background: color-mix(in srgb, var(--c) 18%, white); color: color-mix(in srgb, var(--c) 75%, black); font-weight: 700; flex: none; letter-spacing: .02em; }
+.avatar-img { background: var(--primary-100); overflow: hidden; }
+.avatar-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .alert { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: var(--radius-sm); font-size: 14px; background: var(--info-bg); color: #2c5282; }
 .alert.warn { background: var(--warn-bg); color: #8a5a12; }
 .alert.err { background: var(--err-bg); color: #922b21; }

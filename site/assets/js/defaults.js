@@ -1,3 +1,4 @@
+import { MENU_TEMPLATES } from './wa-menu.js';
 // Valores padrão: configurações do salão, modelos de mensagem e permissões
 
 export const PERMS = [
@@ -102,6 +103,36 @@ export const TEMPLATES = {
     help: 'Enviado ao WhatsApp da profissional quando entra um horário online.',
     text: '📌 Novo agendamento online\n{nome_completo} — {servico}\n{dia_semana}, {data} às {hora}',
   },
+  menuWelcome: {
+    label: 'Menu automático: boas-vindas',
+    help: 'Resposta quando a cliente manda "oi", "bom dia" ou qualquer mensagem. Mantenha as opções de 1 a 5.',
+    text: MENU_TEMPLATES.menuWelcome,
+  },
+  menuBook: {
+    label: 'Menu automático: agendar (opção 2)',
+    help: 'Use {link} para o link de agendamento.',
+    text: MENU_TEMPLATES.menuBook,
+  },
+  menuHuman: {
+    label: 'Menu automático: falar com a equipe',
+    help: 'Resposta da opção 5 dentro do horário de atendimento. O robô fica em silêncio nessa conversa.',
+    text: MENU_TEMPLATES.menuHuman,
+  },
+  menuHumanClosed: {
+    label: 'Menu automático: equipe fora do horário',
+    help: 'Resposta da opção 5 com o salão fechado. {abre} vira, por exemplo, "amanhã a partir das 09:00".',
+    text: MENU_TEMPLATES.menuHumanClosed,
+  },
+  menuUnknown: {
+    label: 'Menu automático: não entendeu',
+    help: 'Quando a cliente escreve algo fora das opções logo depois do menu (no máximo uma vez a cada 10 minutos).',
+    text: MENU_TEMPLATES.menuUnknown,
+  },
+  menuAlertSalon: {
+    label: 'Aviso ao salão: cliente pediu atendimento',
+    help: 'Vai para o WhatsApp do salão (Configurações → telefone). {telefone_cliente} e {horas} são preenchidos sozinhos.',
+    text: MENU_TEMPLATES.menuAlertSalon,
+  },
   staffCancel: {
     label: 'Aviso à profissional: cancelamento',
     help: 'Enviado ao WhatsApp da profissional quando a cliente cancela.',
@@ -164,6 +195,9 @@ export const DEFAULT_SALON = {
     deposit: true,
     staffNew: true,
     staffCancel: true,
+    menu: true,
+    menuHumanHours: 12,
+    ai: false,
     templates: Object.fromEntries(Object.entries(TEMPLATES).map(([k, v]) => [k, v.text])),
   },
 };
@@ -179,5 +213,5 @@ export const DEFAULT_HOURS = {
 };
 
 export const SERVICE_CATEGORIES = ['Cabelo', 'Coloração', 'Tratamentos', 'Unhas', 'Sobrancelhas e cílios', 'Maquiagem', 'Estética', 'Outros'];
-export const EXPENSE_CATEGORIES = ['Aluguel', 'Produtos', 'Comissões', 'Salários', 'Contas (água/luz/internet)', 'Marketing', 'Impostos', 'Manutenção', 'Taxas de cartão', 'Outros'];
+export const EXPENSE_CATEGORIES = ['Aluguel', 'Produtos', 'Comissões', 'Devolução de sinal', 'Devolução de pacote', 'Salários', 'Contas (água/luz/internet)', 'Marketing', 'Impostos', 'Manutenção', 'Taxas de cartão', 'Outros'];
 export const INCOME_CATEGORIES = ['Atendimento', 'Sinal', 'Venda de produto', 'Pacote', 'Outros'];

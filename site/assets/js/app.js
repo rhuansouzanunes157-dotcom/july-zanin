@@ -1,6 +1,7 @@
 // Painel July Zanin — inicialização, login, estado e navegação
 import { initData, friendlyError } from './data.js';
-import { BRAND, DEMO } from './config.js';
+import { BRAND, DEMO, DEFAULT_PLAN } from './config.js';
+import { resolvePlan, planFor, PLANS, MODULES } from './plans.js';
 import { esc, today, addDays, fmtDate, DOW, registerSW, canInstall, onInstallChange, promptInstall, isStandalone, isIOS } from './util.js';
 import { icon, toast, modal, avatar, busy, confirmDialog, closeAllModals } from './ui.js';
 import { DEFAULT_SALON, DEFAULT_HOURS, ROLES, PERMS } from './defaults.js';
@@ -21,6 +22,7 @@ import vConfig from './views/config.js';
 import vAjuda from './views/ajuda.js';
 import vEspera from './views/espera.js';
 import { lockDeleteOps } from './schedule.js';
+import { ensureBills } from './contas.js';
 import { demoProcessQueue } from './views/whatsapp.js';
 import { renderTemplate, apptVars } from './util.js';
 
@@ -38,8 +40,9 @@ export const S = {
   user: null, me: null, perms: {}, isAdmin: false, myPro: null,
   salon: { ...DEFAULT_SALON }, pros: [], staffPriv: {}, services: [], clients: [], appts: [], blocks: [],
   products: [], packages: [], finance: [], payouts: [], messages: [], users: [], waStatus: null,
-  reviews: [], waitlist: [], intakes: [], closings: [],
+  reviews: [], waitlist: [], intakes: [], closings: [], bills: [], waChats: [], financePending: [],
   loaded: new Set(), since: addDays(today(), -120),
+  plan: resolvePlan(null, DEFAULT_PLAN),
 };
 const subs = [];
 let current = null;
@@ -48,6 +51,7 @@ let renderQueued = false;
 export const app = {
   S,
   can(p) { return S.isAdmin || !!S.perms?.[p]; },
+  has(m) { return S.plan.has(m); },
   go(hash) { location.hash = hash; },
   refresh() {
     if (renderQueued) return; renderQueued = true;
@@ -107,13 +111,21 @@ function applyMe(me) {
 }
 
 function sub(key, unsub) { subs.push(unsub); }
-function loaded(key) { S.loaded.add(key); app.refresh(); }
+function loaded(key) { S.loaded.add(key); app.refresh(); if (key === 'finance' || key === 'financePending') billsTick(); }
+// Contas fixas: gera os lançamentos do mês (atual e próximo) assim que os dados chegam, e de hora em hora.
+let billsT = null, billsTimer = null;
+function billsTick() {
+  if (!['finance', 'financePending', 'bills'].every((k) => S.loaded.has(k)) || !app.has('contas')) return;
+  clearTimeout(billsT); billsT = setTimeout(() => ensureBills().catch((e) => console.warn('contas fixas', e)), 600);
+  if (!billsTimer) billsTimer = setInterval(billsTick, 3600000);
+}
 
 function startSubscriptions() {
   const { db } = S;
   const c = app.can.bind(app);
   const err = (k) => (e) => { console.warn('Sem acesso a', k, e?.code); S.loaded.add(k); app.refresh(); };
   sub('me', db.watchDoc('users', S.user.uid, (d) => { if (d) { applyMe(d); renderNav(); app.refresh(); } }));
+  sub('plan', db.watchDoc('settings', 'plan', (d) => { S.plan = resolvePlan(d, DEFAULT_PLAN); loaded('plan'); renderNav(); }, () => loaded('plan')));
   sub('salon', db.watchDoc('settings', 'salon', (d) => { S.salon = { ...DEFAULT_SALON, ...(d || {}), wa: { ...DEFAULT_SALON.wa, ...(d?.wa || {}), templates: { ...DEFAULT_SALON.wa.templates, ...(d?.wa?.templates || {}) } } }; renderBrand(); loaded('salon'); }, err('salon')));
   sub('pros', db.watch('professionals', {}, (a) => { S.pros = a; loaded('pros'); }, err('pros')));
   sub('services', db.watch('services', {}, (a) => { S.services = a; loaded('services'); }, err('services')));
@@ -140,6 +152,8 @@ function startSubscriptions() {
   }
   if (c('finance')) {
     sub('finance', db.watch('finance', { where: [['date', '>=', S.since]] }, (a) => { S.finance = a; loaded('finance'); }, err('finance')));
+    sub('financePending', db.watch('finance', { where: [['status', '==', 'pendente']] }, (a) => { S.financePending = a; loaded('financePending'); }, err('financePending')));
+    sub('bills', db.watch('bills', {}, (a) => { S.bills = a; loaded('bills'); billsTick(); }, err('bills')));
   }
   if (c('team') || c('finance')) {
     sub('payouts', db.watch('payouts', {}, (a) => { S.payouts = a; loaded('payouts'); }, err('payouts')));
@@ -165,6 +179,7 @@ function startSubscriptions() {
   if (c('agendaEdit') && c('agendaAll')) { sweepTimer = setInterval(sweepExpiredDeposits, 60000); subs.push(() => clearInterval(sweepTimer)); setTimeout(sweepExpiredDeposits, 4000); }
   if (c('whatsapp')) {
     sub('messages', db.watch('messages', { where: [['createdAt', '>=', Date.now() - 45 * 86400000]] }, (a) => { S.messages = a; loaded('messages'); demoProcessQueue(); }, err('messages')));
+    sub('waChats', db.watch('waChats', { where: [['human', '==', true]] }, (a) => { S.waChats = a; loaded('waChats'); renderNav(); }, err('waChats')));
     sub('waStatus', db.watchDoc('settings', 'waStatus', (d) => { S.waStatus = d; loaded('waStatus'); }, err('waStatus')));
   }
 }
@@ -419,6 +434,14 @@ function renderBrand() {
 }
 
 function allowed(v) { return !v.perm || v.perm(app); }
+const locked = (v) => v.module && !app.has(v.module);
+export function upsell(mod, text = '') {
+  const p = PLANS[planFor(mod)];
+  return `<div class="card card-pad center upsell">${icon('crown', 40)}<h2 class="mt-s">${esc(MODULES[mod]?.label || 'Recurso')}</h2>
+    <p class="muted mt-s">${text || 'Este recurso não faz parte do seu plano atual.'}</p>
+    <p class="mt"><span class="badge pink">Disponível no plano ${esc(p.label)}</span></p>
+    <p class="small muted mt">Seu plano: <b>${esc(S.plan.label)}</b>. Para mudar de plano, fale com o suporte.</p></div>`;
+}
 
 function renderNav() {
   const nav = document.getElementById('nav');
@@ -428,10 +451,10 @@ function renderNav() {
   nav.innerHTML = NAV.map((g) => {
     const items = g.ids.map((id) => byId[id]).filter((v) => v && allowed(v));
     if (!items.length) return '';
-    return `${g.sec ? `<div class="nav-sec">${g.sec}</div>` : '<div style="height:6px"></div>'}${items.map((v) => `<a href="#/${v.id}" class="${hash === v.id ? 'on' : ''}">${icon(v.icon, 19)}<span>${v.title}</span>${v.badge ? v.badge(app) || '' : ''}</a>`).join('')}`;
+    return `${g.sec ? `<div class="nav-sec">${g.sec}</div>` : '<div style="height:6px"></div>'}${items.map((v) => locked(v) ? `<a href="#/${v.id}" class="locked ${hash === v.id ? 'on' : ''}" title="Disponível no plano ${PLANS[planFor(v.module)].label}">${icon(v.icon, 19)}<span>${v.title}</span>${icon('crown', 14, 'nav-lock')}</a>` : `<a href="#/${v.id}" class="${hash === v.id ? 'on' : ''}">${icon(v.icon, 19)}<span>${v.title}</span>${v.badge ? v.badge(app) || '' : ''}</a>`).join('')}`;
   }).join('');
   const bn = document.getElementById('bnav');
-  const quick = ['inicio', 'agenda', 'clientes', app.can('finance') ? 'financeiro' : 'comissoes'].map((id) => byId[id]).filter((v) => v && allowed(v));
+  const quick = ['inicio', 'agenda', 'clientes', app.can('finance') ? 'financeiro' : 'comissoes'].map((id) => byId[id]).filter((v) => v && allowed(v) && !locked(v));
   bn.innerHTML = quick.map((v) => `<a href="#/${v.id}" class="${hash === v.id ? 'on' : ''}">${icon(v.icon, 22)}<span>${v.short || v.title}</span></a>`).join('') + `<a href="#" id="bn-more">${icon('menu', 22)}<span>Menu</span></a>`;
   document.getElementById('bn-more').onclick = (e) => { e.preventDefault(); document.getElementById('app').classList.add('nav-open'); };
   const me = document.getElementById('me-box');
@@ -458,9 +481,12 @@ function renderView(scrollTop = false) {
   const scrollers = [...el.querySelectorAll('[data-keep-scroll]')].map((s) => [s.dataset.keepScroll, s.scrollTop, s.scrollLeft]);
   try {
     const actions = document.getElementById('v-actions');
-    actions.innerHTML = v.actions ? v.actions(app) : '';
-    v.render(el, app, { rest, params });
-    v.bindActions?.(actions, app);
+    if (locked(v)) { actions.innerHTML = ''; el.innerHTML = upsell(v.module); }
+    else {
+      actions.innerHTML = v.actions ? v.actions(app) : '';
+      v.render(el, app, { rest, params });
+      v.bindActions?.(actions, app);
+    }
   } catch (e) {
     console.error(e);
     el.innerHTML = `<div class="alert err">${icon('alert')} Erro ao mostrar esta tela: ${esc(e.message)}</div>`;

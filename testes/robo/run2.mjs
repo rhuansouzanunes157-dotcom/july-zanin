@@ -28,7 +28,7 @@ for (const c of ['appointments', 'messages', 'waCommands', 'settings', 'clients'
 const T = { confirm: 'Confirmado {nome} {data} {hora}', depositRequest: 'Sinal {valor_sinal} em {prazo} min: {pix}', depositExpired: 'Liberamos {data} {hora}', waitlistSlot: 'Vaga {servico} {data} {hora} {profissional}', afterVisit: 'Obrigada {nome}! Nota de 1 a 5?', surveyThanks: 'Obrigada pela sinceridade {nome}', surveyThanksHigh: 'Que alegria {nome}! Nota {nota}\nAvalie: {link_avaliacao}', returnReminder: 'Faz {dias} dias do {servico}', replyConfirmed: 'ok', replyCancelled: 'ok', reminder24: 'r24', reminder2h: 'r2h', staffNew: 'novo', staffCancel: 'cancelou', cancel: 'c' };
 await db.doc('settings/salon').set({ name: 'Salão Teste', phone: '5511900001111', googleReviewUrl: 'https://g.page/r/teste/review',
   deposit: { mode: 'manual', type: 'percent', value: 30, minPrice: 150, holdMinutes: 30, pixKey: '11999998888', pixName: 'Salao Teste', pixCity: 'Sao Paulo' },
-  wa: { enabled: true, confirm: true, reminder24: false, reminder2h: false, replies: true, staffNew: false, staffCancel: false, cancel: false, afterVisit: true, afterVisitHours: 1, survey: true, returnReminder: true, waitlist: true, deposit: true, templates: T } });
+  wa: { enabled: true, menu: false, confirm: true, reminder24: false, reminder2h: false, replies: true, staffNew: false, staffCancel: false, cancel: false, afterVisit: true, afterVisitHours: 1, survey: true, returnReminder: true, waitlist: true, deposit: true, templates: T } });
 await db.doc('services/sv1').set({ name: 'Mechas', price: 450, duration: 60, professionalIds: ['p1'], returnDays: 30 });
 
 // robô "instalado" há 10 dias (pesquisa e retorno só valem para atendimentos depois da instalação)

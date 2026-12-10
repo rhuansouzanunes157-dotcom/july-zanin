@@ -77,6 +77,7 @@ services:
       CAMPAIGN_DAILY_CAP: ${CAMPAIGN_DAILY_CAP:-150}
       MP_ACCESS_TOKEN: ${MP_ACCESS_TOKEN:-}
       MP_PAYER_EMAIL: ${MP_PAYER_EMAIL:-}
+      PLAN_DEFAULT: ${PLAN_DEFAULT:-plus}
       GOOGLE_APPLICATION_CREDENTIALS: /app/service-account.json
       TZ: America/Sao_Paulo
     volumes:

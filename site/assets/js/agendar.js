@@ -1,20 +1,21 @@
 // Página pública de agendamento (sem login)
 import { initData, friendlyError } from './data.js';
-import { BRAND } from './config.js';
+import { BRAND, DEFAULT_PLAN } from './config.js';
+import { resolvePlan } from './plans.js';
 import { DEFAULT_SALON } from './defaults.js';
 import { seedDemo } from './demo-seed.js';
 import {
   esc, money, fmtDuration, today, addDays, parseYmd, DOW_SHORT, MONTHS, fmtDate, toMin, toHHMM, phoneKey, phoneValid, phoneFmt, maskPhoneInput,
-  sortBy, groupBy, firstName, waLink, DOW, registerSW,
+  sortBy, groupBy, firstName, waLink, DOW, registerSW, norm,
 } from './util.js';
-import { icon, toast, busy, confirmDialog, copyText } from './ui.js';
-import { freeStarts, lockCreateOps, lockIdsFor, roundDuration } from './schedule.js';
+import { icon, toast, busy, confirmDialog, copyText, avatar } from './ui.js';
+import { freeStarts, lockCreateOps, lockIdsFor, roundDuration, hoursFor } from './schedule.js';
 import { depositFor, pixPayload } from './pix.js';
 import { qrSvg } from './qr.js';
 import { anamnesisFields, bindAnamnesis, readAnamnesis } from './anamnese.js';
 
 
-const S = { db: null, salon: DEFAULT_SALON, pros: [], services: [], step: 'servico', svc: null, pro: null, date: null, time: null, slots: {}, view: 'novo', result: null };
+const S = { db: null, salon: DEFAULT_SALON, pros: [], services: [], step: 'servico', svc: null, pro: null, date: null, time: null, slots: {}, view: 'novo', result: null, plan: resolvePlan(null, DEFAULT_PLAN) };
 const root = () => document.getElementById('app');
 const PHONE_KEY = 'jz_last_phone';
 
@@ -24,9 +25,19 @@ async function boot() {
   const { db, auth, demo } = await initData();
   S.db = db; S.demo = demo;
   if (demo && db.store.isEmpty()) seedDemo(db, auth);
-  db.watchDoc('settings', 'salon', (d) => { S.salon = { ...DEFAULT_SALON, ...(d || {}) }; document.title = `Agendar — ${S.salon.name}`; render(); });
-  db.watch('professionals', {}, (l) => { S.pros = l.filter((p) => p.active !== false && p.bookable !== false); render(); });
-  db.watch('services', {}, (l) => { S.services = l.filter((s) => s.active !== false && s.online !== false); render(); });
+  // só redesenha quando algo realmente mudou, e nunca no meio de um formulário (não apaga o que a cliente digitou)
+  const sig = {};
+  const changed = (k, v) => { const j = JSON.stringify(v); if (sig[k] === j) return false; sig[k] = j; return true; };
+  let pending = false;
+  const soft = () => {
+    const typing = (S.view === 'novo' && (S.step === 'dados' || S.step === 'ok')) || ['ficha', 'espera', 'meus'].includes(S.view);
+    if (typing && document.getElementById('stage')?.children.length) { pending = true; return; }
+    if (pending || true) { pending = false; clearTimeout(soft.t); soft.t = setTimeout(render, 30); }
+  };
+  db.watchDoc('settings', 'plan', (d) => { S.plan = resolvePlan(d, DEFAULT_PLAN); soft(); }, () => {});
+  db.watchDoc('settings', 'salon', (d) => { const v = { ...DEFAULT_SALON, ...(d || {}) }; if (!changed('salon', v)) return; S.salon = v; document.title = `Agendar — ${S.salon.name}`; soft(); });
+  db.watch('professionals', {}, (l) => { const v = l.filter((p) => p.active !== false && p.bookable !== false); if (!changed('pros', v)) return; S.pros = v; soft(); });
+  db.watch('services', {}, (l) => { const v = l.filter((s) => s.active !== false && s.online !== false); if (!changed('svcs', v)) return; S.services = v; soft(); });
   if (location.hash === '#meus') S.view = 'meus';
   if (location.hash === '#ficha') S.view = 'ficha';
   window.addEventListener('hashchange', () => { const h = location.hash; if (h === '#ficha' || h === '#meus') { S.view = h.slice(1); render(); } });
@@ -56,118 +67,241 @@ function availability(map, date) {
 }
 
 // ---------------------------------------------------------------------------
+// Layout
+// ---------------------------------------------------------------------------
+const initials = (n) => String(n || '?').trim().split(/\s+/).map((w) => w[0]).filter(Boolean).slice(0, 2).join('').toUpperCase();
+const STEPS = [['servico', 'Serviço'], ['profissional', 'Profissional'], ['horario', 'Horário'], ['dados', 'Confirmar']];
+const proById = (id) => S.pros.find((p) => p.id === id);
+const proAvatar = (p, size = 44) => p ? avatar(p.name, p.color, size, p.photo) : `<span class="avatar any" style="width:${size}px;height:${size}px">${icon('sparkle', Math.round(size * .45))}</span>`;
+
+function todayHours() {
+  const d = today(); const now = nowMinutes();
+  let open = null, close = null;
+  for (const p of S.pros) { const h = hoursFor(p, d, S.salon); if (h.on) { open = open == null || toMin(h.start) < open ? toMin(h.start) : open; close = close == null || toMin(h.end) > close ? toMin(h.end) : close; } }
+  if (open != null && now >= open && now < close) return { open: true, text: `Aberto agora · até ${toHHMM(close)}` };
+  for (let i = open != null && now < open ? 0 : 1; i < 8; i++) {
+    const day = addDays(d, i); let o = null;
+    for (const p of S.pros) { const h = hoursFor(p, day, S.salon); if (h.on && (o == null || toMin(h.start) < o)) o = toMin(h.start); }
+    if (o != null) return { open: false, text: `Fechado · abre ${i === 0 ? 'hoje' : i === 1 ? 'amanhã' : DOW[parseYmd(day).getDay()].toLowerCase()} às ${toHHMM(o)}` };
+  }
+  return { open: false, text: 'Fechado' };
+}
+const nowMinutes = () => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); };
+
 function render() {
   const s = S.salon;
   const ig = (s.instagram || '').replace('@', '');
+  const hrs = S.pros.length ? todayHours() : null;
+  const flow = S.view === 'novo' && s.publicBookingOn !== false && S.plan.has('online') && S.step !== 'ok';
+  document.body.classList.toggle('has-bar', flow && !!S.svc);
   root().innerHTML = `
-    <header class="bk-hero">
-      <div class="brand-mark">${esc((s.name || BRAND.name).split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase())}</div>
-      <h1>${esc(s.name || BRAND.name)}</h1>
-      <div class="tag">${esc(s.tagline || BRAND.tagline)}</div>
-      ${s.about ? `<p>${esc(s.about)}</p>` : ''}
-      <div class="bk-links">
-        ${s.address ? `<a href="https://maps.google.com/?q=${encodeURIComponent(s.address)}" target="_blank" rel="noopener">${icon('map', 14)} ${esc(s.address)}</a>` : ''}
-        ${ig ? `<a href="https://instagram.com/${encodeURIComponent(ig)}" target="_blank" rel="noopener">${icon('instagram', 14)} @${esc(ig)}</a>` : ''}
-        ${s.phone ? `<a href="${waLink(s.phone)}" target="_blank" rel="noopener">${icon('whatsapp', 14)} WhatsApp</a>` : ''}
+    <div class="bk-top"><div class="in">
+      <a class="mini" href="#" data-home><span class="mini-logo">${s.logo ? `<img src="${esc(s.logo)}" alt="">` : esc(initials(s.name || BRAND.name))}</span><b>${esc(s.name || BRAND.name)}</b></a>
+      <button class="pill ${S.view === 'meus' ? 'on' : ''}" data-view="${S.view === 'meus' ? 'novo' : 'meus'}">${S.view === 'meus' ? `${icon('plus', 15)} Agendar` : `${icon('calendar', 15)} Meus horários`}</button>
+    </div></div>
+    <header class="bk-hero ${S.view !== 'novo' || S.step !== 'servico' ? 'compact' : ''}">
+      <div class="hero-bg" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div class="hero-in">
+        <div class="brand-mark">${s.logo ? `<img src="${esc(s.logo)}" alt="">` : esc(initials(s.name || BRAND.name))}</div>
+        <h1>${esc(s.name || BRAND.name)}</h1>
+        <div class="tag">${esc(s.tagline || BRAND.tagline)}</div>
+        ${hrs ? `<div class="open ${hrs.open ? 'on' : ''}"><i></i>${esc(hrs.text)}</div>` : ''}
+        <div class="hero-actions">
+          ${s.address ? `<a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(s.address)}" target="_blank" rel="noopener"><span>${icon('nav', 18)}</span>Como chegar</a>` : ''}
+          ${s.phone ? `<a href="${waLink(s.phone, 'Olá! Vim pela página de agendamento.')}" target="_blank" rel="noopener"><span>${icon('whatsapp', 18)}</span>WhatsApp</a>` : ''}
+          ${ig ? `<a href="https://instagram.com/${encodeURIComponent(ig)}" target="_blank" rel="noopener"><span>${icon('instagram', 18)}</span>Instagram</a>` : ''}
+        </div>
+        ${s.address ? `<div class="addr">${icon('map', 13)} ${esc(s.address)}</div>` : ''}
       </div>
     </header>
     <main class="bk">
-      ${S.demo ? '<div class="alert pink mb small">Modo demonstração: os horários marcados aqui aparecem no painel aberto neste mesmo navegador.</div>' : ''}
-      <div class="bk-tabs"><button data-view="novo" class="${S.view === 'novo' ? 'on' : ''}">Agendar</button><button data-view="meus" class="${S.view === 'meus' ? 'on' : ''}">Meus horários</button></div>
-      <div id="stage"></div>
-      <div class="bk-foot">Agendamento online · ${esc(s.name || '')}</div>
-    </main>`;
-  root().querySelectorAll('[data-view]').forEach((b) => b.onclick = () => { S.view = b.dataset.view; history.replaceState(null, '', S.view === 'meus' ? '#meus' : '#'); render(); });
+      ${S.demo ? `<div class="demo-note">${icon('info', 15)} Demonstração: o que você marcar aqui aparece no painel aberto neste mesmo navegador.</div>` : ''}
+      <div class="bk-grid ${flow ? '' : 'solo'}">
+        <section class="bk-main">
+          ${flow ? stepper() : ''}
+          <div id="stage"></div>
+        </section>
+        ${flow ? '<aside class="bk-side" id="side"></aside>' : ''}
+      </div>
+      <footer class="bk-foot">${esc(s.name || '')}${s.address ? ` · ${esc(s.address)}` : ''}<br><span>Agendamento online seguro</span></footer>
+    </main>
+    ${flow ? '<div class="bk-bar" id="bar"></div>' : ''}`;
+  root().querySelectorAll('[data-view]').forEach((b) => b.onclick = () => { S.view = b.dataset.view; history.replaceState(null, '', S.view === 'meus' ? '#meus' : '#'); render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+  root().querySelector('[data-home]').onclick = (e) => { e.preventDefault(); S.view = 'novo'; S.step = S.result ? 'servico' : S.step; history.replaceState(null, '', '#'); render(); };
+  root().querySelectorAll('[data-goto]').forEach((b) => b.onclick = () => go(b.dataset.goto));
   if (S.view === 'meus') return renderMine();
   if (S.view === 'ficha') return renderIntake();
   if (S.view === 'espera') return renderWaitlist();
-  if (s.publicBookingOn === false) {
-    document.getElementById('stage').innerHTML = `<div class="bk-card closed">${icon('calendar', 34)}<h2 class="mt-s">Agendamento online pausado</h2><p class="muted mt-s">Fale com a gente pelo WhatsApp para marcar seu horário.</p>${s.phone ? `<a class="btn btn-wa mt" href="${waLink(s.phone, 'Olá! Gostaria de agendar um horário.')}" target="_blank">${icon('whatsapp', 16)} Chamar no WhatsApp</a>` : ''}</div>`;
+  if (s.publicBookingOn === false || !S.plan.has('online')) {
+    stage().innerHTML = `<div class="bk-card closed">${icon('calendar', 34)}<h2 class="mt-s">Agendamento online pausado</h2><p class="muted mt-s">Fale com a gente pelo WhatsApp para marcar seu horário.</p>${s.phone ? `<a class="btn btn-wa mt" href="${waLink(s.phone, 'Olá! Gostaria de agendar um horário.')}" target="_blank">${icon('whatsapp', 16)} Chamar no WhatsApp</a>` : ''}</div>`;
     return;
   }
   ({ servico: stepService, profissional: stepPro, horario: stepTime, dados: stepData, ok: stepDone })[S.step]();
   if (S.view === 'novo' && S.step !== 'ok') stopWatch();
+  drawSide();
 }
-const stepsBar = (n) => `<div class="steps">${[1, 2, 3, 4].map((i) => `<span class="${i <= n ? 'on' : ''}"></span>`).join('')}</div>`;
-const stage = () => document.getElementById('stage');
-function go(step) { S.step = step; render(); window.scrollTo({ top: Math.min(window.scrollY, 160), behavior: 'smooth' }); }
 
+function stepper() {
+  const idx = STEPS.findIndex(([k]) => k === S.step);
+  return `<nav class="stepper" aria-label="Etapas">${STEPS.map(([k, l], i) => `<button class="${i < idx ? 'done' : i === idx ? 'on' : ''}" ${i < idx ? `data-goto="${k}"` : 'disabled'} ${i === idx ? 'aria-current="step"' : ''}><span>${i < idx ? icon('check', 13) : i + 1}</span><em>${l}</em></button>`).join('<i></i>')}</nav>`;
+}
+
+/** Resumo lateral (computador) e barra fixa (celular), sempre em sincronia com a escolha. */
+function drawSide() {
+  const side = document.getElementById('side'); const bar = document.getElementById('bar');
+  if (!side && !bar) return;
+  const svc = S.svc; const pro = S.step === 'dados' || S.time ? proById(S.assigned || S.pro) : proById(S.pro);
+  const dep = svc ? depositInfo() : null;
+  const cta = S.step === 'horario' && S.time ? { label: 'Continuar', act: () => go('dados') } : S.step === 'dados' ? { label: dep ? `Reservar e pagar sinal` : 'Confirmar agendamento', act: 'submit' } : null;
+  const when = S.date && S.time ? `${fmtDate(S.date, { long: true })} · ${S.time}${svc ? `–${toHHMM(toMin(S.time) + (Number(svc.duration) || 30))}` : ''}` : '';
+  if (side) {
+    side.innerHTML = `<div class="side-card">
+      <div class="side-h">Seu agendamento</div>
+      ${svc ? `<div class="side-row"><span class="ic-b">${icon('scissors', 18)}</span><div class="grow"><b>${esc(svc.name)}</b><small>${fmtDuration(svc.duration)}</small></div><b class="nowrap">${svc.priceFrom ? '<small>a partir de</small> ' : ''}${money(svc.price)}</b></div>` : `<p class="side-empty">Escolha um serviço para começar.</p>`}
+      ${svc && S.pro ? `<div class="side-row">${proAvatar(S.pro === 'any' && !S.time ? null : pro, 36)}<div class="grow"><b>${esc(S.pro === 'any' && !S.time ? 'Qualquer profissional' : pro?.name || '')}</b><small>${esc(S.pro === 'any' && !S.time ? 'a primeira disponível' : pro?.title || '')}</small></div></div>` : ''}
+      ${when ? `<div class="side-row"><span class="ic-b">${icon('calendar', 18)}</span><div class="grow"><b>${esc(when)}</b></div></div>` : ''}
+      ${svc ? `<div class="side-total"><span>Total</span><b>${svc.priceFrom ? 'a partir de ' : ''}${money(svc.price)}</b></div>${dep ? `<div class="side-dep">${icon('pix', 14)} Sinal de ${money(dep.amount)} para garantir o horário</div>` : ''}` : ''}
+      ${cta ? `<button class="btn btn-primary btn-lg btn-block" data-cta>${cta.label}</button>` : ''}
+    </div>
+    ${S.salon.cancelMinHours ? `<p class="side-note">${icon('info', 13)} Cancelamento grátis até ${S.salon.cancelMinHours}h antes, pelo próprio link.</p>` : ''}`;
+  }
+  if (bar) {
+    bar.innerHTML = svc ? `<div class="in"><div class="grow"><b class="ellipsis">${esc(svc.name)}</b><small class="ellipsis">${when ? esc(when) : `${fmtDuration(svc.duration)} · ${svc.priceFrom ? 'a partir de ' : ''}${money(svc.price)}`}</small></div>${cta ? `<button class="btn btn-primary btn-lg" data-cta>${cta.label}</button>` : `<b class="nowrap">${money(svc.price)}</b>`}</div>` : '';
+  }
+  document.querySelectorAll('[data-cta]').forEach((b) => b.onclick = (e) => {
+    if (cta.act === 'submit') { const f = document.getElementById('f'); if (f) busy(e.currentTarget, () => submit(f)); }
+    else cta.act();
+  });
+}
+
+const stage = () => document.getElementById('stage');
+function go(step) {
+  S.step = step; render();
+  const top = document.querySelector('.bk-main'); const y = top ? top.getBoundingClientRect().top + window.scrollY - 70 : 0;
+  window.scrollTo({ top: Math.max(0, Math.min(window.scrollY, y)), behavior: 'smooth' });
+}
+
+// ---------------------------------------------------------------------------
+// 1. Serviço
+// ---------------------------------------------------------------------------
 function stepService() {
   const svcs = S.services.filter((s) => prosFor(s).length);
-  const groups = groupBy(sortBy(svcs, 'category', 'order', 'name'), (s) => s.category || 'Serviços');
-  stage().innerHTML = `<div class="bk-card">${stepsBar(1)}
-    <div class="bk-h"><h2>Escolha o serviço</h2></div>
-    ${svcs.length > 8 ? `<div class="input-icon mb">${icon('search')}<input id="q" type="search" placeholder="Buscar serviço"></div>` : ''}
-    <div id="svc-list">${svcs.length ? [...groups].map(([cat, list]) => `<div class="cat-title" data-cat>${esc(cat)}</div>${list.map((s) => `<button class="opt" data-svc="${s.id}" data-name="${esc(s.name.toLowerCase())}">
-      <div class="grow"><b>${esc(s.name)}</b><span>${icon('clock', 13)} ${fmtDuration(s.duration)}${s.description ? ` · ${esc(s.description)}` : ''}</span></div>
-      <div class="price">${s.priceFrom ? '<small>a partir de</small>' : ''}${money(s.price)}</div></button>`).join('')}`).join('') : '<p class="muted center">Nenhum serviço disponível online no momento.</p>'}</div></div>`;
+  const groups = [...groupBy(sortBy(svcs, 'category', 'order', 'name'), (s) => s.category || 'Serviços')];
+  stage().innerHTML = `<div class="bk-card step-in">
+    <div class="bk-h"><h2>Qual serviço você quer?</h2><p>Escolha um para ver profissionais e horários.</p></div>
+    ${svcs.length > 6 ? `<div class="search">${icon('search', 18)}<input id="q" type="search" placeholder="Buscar serviço" autocomplete="off" aria-label="Buscar serviço"></div>` : ''}
+    ${groups.length > 1 ? `<div class="cats" id="cats">${groups.map(([cat], i) => `<button data-cat="${i}" class="${i === 0 ? 'on' : ''}">${esc(cat)}</button>`).join('')}</div>` : ''}
+    <div id="svc-list">${svcs.length ? groups.map(([cat, list], i) => `<section class="svc-sec" id="cat-${i}"><h3 class="cat-title">${esc(cat)}<span>${list.length}</span></h3>${list.map((s) => `<button class="svc ${S.svc?.id === s.id ? 'sel' : ''}" data-svc="${s.id}" data-name="${esc(norm(s.name + ' ' + (s.category || '')))}">
+      <div class="grow"><b>${esc(s.name)}</b>${s.description ? `<p>${esc(s.description)}</p>` : ''}<span class="meta">${icon('clock', 13)} ${fmtDuration(s.duration)}${depositInfo(s) ? ` · ${icon('pix', 13)} sinal ${money(depositInfo(s).amount)}` : ''}</span></div>
+      <div class="price">${s.priceFrom ? '<small>a partir de</small>' : ''}${money(s.price)}</div><span class="add" aria-hidden="true">${icon(S.svc?.id === s.id ? 'check' : 'plus', 18)}</span></button>`).join('')}</section>`).join('') : '<p class="muted center">Nenhum serviço disponível online no momento.</p>'}
+      <p class="muted center hidden" id="none">Nenhum serviço encontrado.</p></div></div>`;
   stage().querySelectorAll('[data-svc]').forEach((b) => b.onclick = () => {
-    S.svc = S.services.find((s) => s.id === b.dataset.svc);
-    const pros = prosFor(S.svc);
-    S.time = null; S.date = null;
-    if (pros.length === 1) { S.pro = pros[0].id; go('horario'); } else go('profissional');
+    const svc = S.services.find((s) => s.id === b.dataset.svc);
+    if (S.svc?.id !== svc.id) { S.pro = null; S.date = null; S.time = null; S.assigned = null; }
+    S.svc = svc;
+    b.classList.add('sel');
+    setTimeout(() => go('profissional'), 140);
   });
   const q = stage().querySelector('#q');
-  if (q) q.oninput = () => { const v = q.value.toLowerCase(); stage().querySelectorAll('[data-svc]').forEach((b) => b.classList.toggle('hidden', !b.dataset.name.includes(v))); };
+  if (q) q.oninput = () => {
+    const v = norm(q.value); let n = 0;
+    stage().querySelectorAll('[data-svc]').forEach((b) => { const hit = b.dataset.name.includes(v); b.classList.toggle('hidden', !hit); n += hit; });
+    stage().querySelectorAll('.svc-sec').forEach((sec) => sec.classList.toggle('hidden', !sec.querySelector('[data-svc]:not(.hidden)')));
+    stage().querySelector('#cats')?.classList.toggle('hidden', !!v);
+    stage().querySelector('#none').classList.toggle('hidden', n > 0);
+  };
+  stage().querySelectorAll('[data-cat]').forEach((b) => b.onclick = () => {
+    stage().querySelectorAll('[data-cat]').forEach((x) => x.classList.toggle('on', x === b));
+    const el = document.getElementById('cat-' + b.dataset.cat); window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 120, behavior: 'smooth' });
+  });
 }
 
-function stepPro() {
+// ---------------------------------------------------------------------------
+// 2. Profissional (sempre aparece: a cliente vê com quem vai ser atendida)
+// ---------------------------------------------------------------------------
+async function stepPro() {
   const pros = prosFor(S.svc);
-  stage().innerHTML = `<div class="bk-card">${stepsBar(2)}
-    <button class="back" data-back>${icon('chevL', 16)} ${esc(S.svc.name)}</button>
-    <div class="bk-h"><h2>Com quem?</h2></div>
-    ${S.salon.allowAnyPro !== false && pros.length > 1 ? `<button class="opt" data-pro="any"><span class="avatar" style="--c:#C2557A;width:46px;height:46px">${icon('sparkle', 20)}</span><div class="grow"><b>Qualquer profissional</b><span>Mostra mais horários disponíveis</span></div>${icon('chevR')}</button>` : ''}
-    ${pros.map((p) => `<button class="opt" data-pro="${p.id}"><span class="avatar" style="--c:${esc(p.color)};width:46px;height:46px;font-size:17px">${esc(p.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase())}</span><div class="grow"><b>${esc(p.name)}</b><span>${esc(p.title || '')}</span></div>${icon('chevR')}</button>`).join('')}
-  </div>`;
-  stage().querySelector('[data-back]').onclick = () => go('servico');
-  stage().querySelectorAll('[data-pro]').forEach((b) => b.onclick = () => { S.pro = b.dataset.pro; S.date = null; S.time = null; go('horario'); });
+  const any = S.salon.allowAnyPro !== false && pros.length > 1;
+  stage().innerHTML = `<div class="bk-card step-in">
+    <button class="back" data-goto="servico">${icon('chevL', 16)} Trocar serviço</button>
+    <div class="bk-h"><h2>Com quem você quer agendar?</h2><p>${esc(S.svc.name)} · ${fmtDuration(S.svc.duration)}</p></div>
+    <div class="pros">
+      ${any ? `<button class="pro any-card ${S.pro === 'any' ? 'sel' : ''}" data-pro="any">${proAvatar(null, 64)}<b>Qualquer profissional</b><small>Mais horários disponíveis</small><span class="next" data-next="any"><span class="sk"></span></span></button>` : ''}
+      ${pros.map((p) => `<button class="pro ${S.pro === p.id ? 'sel' : ''}" data-pro="${p.id}">${proAvatar(p, 64)}<b>${esc(p.name)}</b><small>${esc(p.title || '')}</small><span class="next" data-next="${p.id}"><span class="sk"></span></span></button>`).join('')}
+    </div></div>`;
+  stage().querySelectorAll('[data-goto]').forEach((b) => b.onclick = () => go(b.dataset.goto));
+  stage().querySelectorAll('[data-pro]').forEach((b) => b.onclick = () => {
+    if (S.pro !== b.dataset.pro) { S.date = null; S.time = null; S.assigned = null; }
+    S.pro = b.dataset.pro; b.classList.add('sel');
+    setTimeout(() => go('horario'), 140);
+  });
+  // próximo horário de cada profissional (ajuda a decidir)
+  const days = windowDays();
+  try {
+    const map = await loadSlots(days[0], days[days.length - 1]);
+    if (S.step !== 'profissional') return;
+    const first = (ids) => { for (const d of days) { let best = null; for (const id of ids) { const p = proById(id); const t = freeStarts({ pro: p, date: d, duration: S.svc.duration, busy: map[`${id}|${d}`] || new Set(), salon: S.salon, step: Number(S.salon.bookingStep) || 30, minAdvanceMin: Number(S.salon.minAdvanceMin) || 0 })[0]; if (t && (!best || t < best)) best = t; } if (best) return { d, t: best }; } return null; };
+    const label = (r) => r ? `${icon('clock', 12)} ${r.d === today() ? 'Hoje' : r.d === addDays(today(), 1) ? 'Amanhã' : `${DOW_SHORT[parseYmd(r.d).getDay()]} ${parseYmd(r.d).getDate()}`}, ${r.t}` : 'Sem horários';
+    stage().querySelectorAll('[data-next]').forEach((el) => { const id = el.dataset.next; const r = first(id === 'any' ? pros.map((p) => p.id) : [id]); el.innerHTML = label(r); el.classList.toggle('none', !r); });
+  } catch { stage().querySelectorAll('[data-next]').forEach((el) => el.remove()); }
 }
 
+// ---------------------------------------------------------------------------
+// 3. Dia e horário
+// ---------------------------------------------------------------------------
 async function stepTime() {
-  const pros = prosFor(S.svc);
-  const proName = S.pro === 'any' ? 'Qualquer profissional' : S.pros.find((p) => p.id === S.pro)?.name;
-  stage().innerHTML = `<div class="bk-card">${stepsBar(3)}
-    <button class="back" data-back>${icon('chevL', 16)} ${esc(S.svc.name)} · ${esc(proName || '')}</button>
-    <div class="bk-h"><h2>Dia e horário</h2></div>
-    <div id="days"><div class="center" style="padding:30px"><div class="spinner" style="margin:auto"></div></div></div>
-    <div id="times"></div></div>`;
-  stage().querySelector('[data-back]').onclick = () => go(pros.length > 1 ? 'profissional' : 'servico');
+  const pro = S.pro === 'any' ? null : proById(S.pro);
+  stage().innerHTML = `<div class="bk-card step-in">
+    <button class="back" data-goto="profissional">${icon('chevL', 16)} Trocar profissional</button>
+    <div class="bk-h with-av">${proAvatar(pro, 46)}<div><h2>Escolha o dia e o horário</h2><p>${esc(S.svc.name)} com ${esc(pro?.name || 'qualquer profissional')}</p></div></div>
+    <div id="days"><div class="sk-days">${'<span class="sk"></span>'.repeat(7)}</div></div>
+    <div id="times"><div class="sk-times">${'<span class="sk"></span>'.repeat(8)}</div></div></div>`;
+  stage().querySelectorAll('[data-goto]').forEach((b) => b.onclick = () => go(b.dataset.goto));
   const days = windowDays();
   let map;
   try { map = await loadSlots(days[0], days[days.length - 1]); }
-  catch (e) { stage().querySelector('#days').innerHTML = `<div class="alert err">${icon('alert')} Não foi possível carregar os horários. ${esc(friendlyError(e))}</div>`; return; }
+  catch (e) { stage().querySelector('#days').innerHTML = `<div class="alert err">${icon('alert')} Não foi possível carregar os horários. ${esc(friendlyError(e))}</div>`; stage().querySelector('#times').innerHTML = ''; return; }
   if (S.step !== 'horario') return;
   const avail = Object.fromEntries(days.map((d) => [d, availability(map, d)]));
-  if (!S.date || !avail[S.date]?.size) S.date = days.find((d) => avail[d].size) || days[0];
+  const firstDay = days.find((d) => avail[d].size);
+  if (!S.date || !avail[S.date]?.size) S.date = firstDay || days[0];
   const drawDays = () => {
     const m = parseYmd(S.date);
-    stage().querySelector('#days').innerHTML = `<div class="month-l">${MONTHS[m.getMonth()]} ${m.getFullYear()}</div><div class="days" id="days-strip">${days.map((d) => { const n = avail[d].size; const dt = parseYmd(d); return `<button class="day ${d === S.date ? 'on' : ''} ${n ? '' : 'off'}" data-day="${d}" ${n ? '' : 'disabled'}><small>${d === today() ? 'Hoje' : DOW_SHORT[dt.getDay()]}</small><b>${dt.getDate()}</b><i>${n ? `${n} hor.` : '—'}</i></button>`; }).join('')}</div>`;
-    stage().querySelectorAll('[data-day]').forEach((b) => b.onclick = () => { S.date = b.dataset.day; S.time = null; drawDays(); drawTimes(); });
+    stage().querySelector('#days').innerHTML = `
+      ${firstDay && !S.time ? `<button class="quick" data-quick>${icon('sparkle', 16)} <span>Primeiro horário livre: <b>${firstDay === today() ? 'hoje' : firstDay === addDays(today(), 1) ? 'amanhã' : fmtDate(firstDay, { short: true })} às ${[...avail[firstDay].keys()][0]}</b></span></button>` : ''}
+      <div class="cal-h"><b>${MONTHS[m.getMonth()]} ${m.getFullYear()}</b><div><button class="icon-btn sm" data-scroll="-1" aria-label="Dias anteriores">${icon('chevL')}</button><button class="icon-btn sm" data-scroll="1" aria-label="Próximos dias">${icon('chevR')}</button></div></div>
+      <div class="days" id="days-strip">${days.map((d) => { const n = avail[d].size; const dt = parseYmd(d); return `<button class="day ${d === S.date ? 'on' : ''} ${n ? '' : 'off'}" data-day="${d}" ${n ? '' : 'disabled'} aria-label="${fmtDate(d, { long: true })}${n ? '' : ', sem horários'}"><small>${d === today() ? 'Hoje' : DOW_SHORT[dt.getDay()]}</small><b>${dt.getDate()}</b><i class="${n ? (n > 6 ? 'hi' : 'lo') : ''}"></i></button>`; }).join('')}</div>`;
+    stage().querySelectorAll('[data-day]').forEach((b) => b.onclick = () => { S.date = b.dataset.day; S.time = null; S.assigned = null; drawDays(); drawTimes(); drawSide(); });
+    stage().querySelectorAll('[data-scroll]').forEach((b) => b.onclick = () => { const st = stage().querySelector('#days-strip'); st.scrollBy({ left: Number(b.dataset.scroll) * st.clientWidth * 0.85, behavior: 'smooth' }); });
+    stage().querySelector('[data-quick]')?.addEventListener('click', () => { S.date = firstDay; drawDays(); drawTimes(); pick([...avail[firstDay].keys()][0]); });
     const on = stage().querySelector('.day.on'); if (on) on.scrollIntoView({ block: 'nearest', inline: 'center' });
+  };
+  const pick = (t) => {
+    S.time = t;
+    const cands = avail[S.date].get(t) || [];
+    // "qualquer": escolhe a profissional com menos horários ocupados no dia (distribui a agenda)
+    S.assigned = S.pro === 'any' ? cands.slice().sort((x, y) => (map[`${x}|${S.date}`]?.size || 0) - (map[`${y}|${S.date}`]?.size || 0))[0] : S.pro;
+    stage().querySelectorAll('[data-t]').forEach((b) => b.classList.toggle('on', b.dataset.t === t));
+    drawSide();
+    if (window.innerWidth < 960) document.getElementById('bar')?.classList.add('pulse');
   };
   const drawTimes = () => {
     const a = avail[S.date];
     const box = stage().querySelector('#times');
-    const wl = `<div class="wl-cta"><div>${icon('hourglass', 18)}</div><div class="grow"><b>Não achou um horário bom?</b><span>Entre na lista de espera e avisamos no WhatsApp quando abrir uma vaga.</span></div><button class="btn btn-soft btn-sm" data-wl>Quero ser avisada</button></div>`;
+    const wl = !S.plan.has('espera') ? '' : `<div class="wl-cta"><div class="wl-ic">${icon('hourglass', 18)}</div><div class="grow"><b>Não achou um horário bom?</b><span>Entre na lista de espera e avisamos no WhatsApp quando abrir uma vaga.</span></div><button class="btn btn-soft btn-sm" data-wl>Avise-me</button></div>`;
     const bindWl = () => box.querySelector('[data-wl]')?.addEventListener('click', () => { S.view = 'espera'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
-    if (!a?.size) { box.innerHTML = `<p class="muted center mt">Sem horários livres neste dia.</p>${wl}`; bindWl(); return; }
-    const parts = [['Manhã', (t) => toMin(t) < 720], ['Tarde', (t) => toMin(t) >= 720 && toMin(t) < 1080], ['Noite', (t) => toMin(t) >= 1080]];
+    if (!a?.size) { box.innerHTML = `<div class="empty-day">${icon('calendar', 26)}<p>Sem horários livres neste dia.</p></div>${wl}`; bindWl(); return; }
+    const parts = [['Manhã', 'sun', (t) => toMin(t) < 720], ['Tarde', 'sunset', (t) => toMin(t) >= 720 && toMin(t) < 1080], ['Noite', 'moon', (t) => toMin(t) >= 1080]];
     const times = [...a.keys()];
-    box.innerHTML = `<div class="small muted mt-s">${fmtDate(S.date, { long: true })}</div>` + parts.map(([l, f]) => { const ts = times.filter(f); return ts.length ? `<div class="period">${l}</div><div class="times">${ts.map((t) => `<button data-t="${t}" class="${t === S.time ? 'on' : ''}">${t}</button>`).join('')}</div>` : ''; }).join('') + wl;
+    box.innerHTML = `<div class="day-l">${fmtDate(S.date, { long: true })} · ${times.length} horário(s)</div>` + parts.map(([l, ic, f]) => { const ts = times.filter(f); return ts.length ? `<div class="period">${icon(ic, 15)} ${l}</div><div class="times">${ts.map((t) => `<button data-t="${t}" class="${t === S.time ? 'on' : ''}">${t}</button>`).join('')}</div>` : ''; }).join('') + wl;
     bindWl();
-    box.querySelectorAll('[data-t]').forEach((b) => b.onclick = () => {
-      S.time = b.dataset.t;
-      const cands = a.get(S.time);
-      // "qualquer": escolhe a profissional com menos horários ocupados no dia (distribui a agenda)
-      S.assigned = S.pro === 'any' ? cands.slice().sort((x, y) => (map[`${x}|${S.date}`]?.size || 0) - (map[`${y}|${S.date}`]?.size || 0))[0] : S.pro;
-      go('dados');
-    });
+    box.querySelectorAll('[data-t]').forEach((b) => b.onclick = () => pick(b.dataset.t));
   };
   drawDays(); drawTimes();
 }
 
-function depositInfo() {
-  const amount = depositFor(S.salon, S.svc);
+function depositInfo(svc = S.svc) {
+  const amount = S.plan.has('pix') ? depositFor(S.salon, svc) : null;
   if (amount == null) return null;
   const d = S.salon.deposit || {};
   if (d.mode === 'manual' && !d.pixKey) return null; // salão ainda não configurou a chave
@@ -175,34 +309,42 @@ function depositInfo() {
   return { amount, mode: d.mode, hold, policy: d.policy || '' };
 }
 
+// ---------------------------------------------------------------------------
+// 4. Confirmação
+// ---------------------------------------------------------------------------
 function stepData() {
-  const pro = S.pros.find((p) => p.id === S.assigned);
+  if (!S.svc || !S.time) return go('servico');
+  const pro = proById(S.assigned);
   const dep = depositInfo();
   const saved = JSON.parse(localStorage.getItem('jz_client') || 'null') || {};
-  stage().innerHTML = `<div class="bk-card">${stepsBar(4)}
-    <button class="back" data-back>${icon('chevL', 16)} Trocar horário</button>
-    <div class="bk-h"><h2>Seus dados</h2></div>
-    <div class="summary mb">
-      <div><span>Serviço</span><b>${esc(S.svc.name)}</b></div>
-      <div><span>Profissional</span><b>${esc(pro?.name || '')}</b></div>
-      <div><span>Quando</span><b>${fmtDate(S.date, { long: true })} às ${S.time}</b></div>
-      <div><span>Valor</span><b>${S.svc.priceFrom ? 'a partir de ' : ''}${money(S.svc.price)}</b></div>
+  stage().innerHTML = `<div class="bk-card step-in">
+    <button class="back" data-goto="horario">${icon('chevL', 16)} Trocar horário</button>
+    <div class="bk-h"><h2>Quase lá! Confira e confirme</h2></div>
+    <div class="review">
+      <div class="rv-when"><div class="cal-ic"><small>${MONTHS[parseYmd(S.date).getMonth()].slice(0, 3)}</small><b>${parseYmd(S.date).getDate()}</b></div><div><b>${fmtDate(S.date, { long: true })}</b><span>${S.time} às ${toHHMM(toMin(S.time) + (Number(S.svc.duration) || 30))} · ${fmtDuration(S.svc.duration)}</span></div></div>
+      <div class="rv-row"><span class="ic-b">${icon('scissors', 18)}</span><div class="grow"><b>${esc(S.svc.name)}</b></div><b>${S.svc.priceFrom ? '<small>a partir de</small> ' : ''}${money(S.svc.price)}</b></div>
+      <div class="rv-row">${proAvatar(pro, 36)}<div class="grow"><b>${esc(pro?.name || '')}</b><small>${esc(pro?.title || '')}</small></div></div>
+      ${S.salon.address ? `<div class="rv-row"><span class="ic-b">${icon('map', 18)}</span><div class="grow"><small>${esc(S.salon.address)}</small></div></div>` : ''}
     </div>
+    <h3 class="form-t">Seus dados</h3>
     <form id="f" class="stack" novalidate>
-      <label class="field"><span>Nome completo</span><input name="name" autocomplete="name" required value="${esc(saved.name || '')}"></label>
-      <label class="field"><span>WhatsApp</span><input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="(11) 99999-9999" required value="${esc(phoneFmt(saved.phone || ''))}"><small>Enviamos a confirmação e um lembrete por aqui.</small></label>
-      <label class="field"><span>Data de nascimento <span class="muted">(opcional)</span></span><input name="birthday" type="date" value="${esc(saved.birthday || '')}"></label>
-      <label class="field"><span>Observação <span class="muted">(opcional)</span></span><textarea name="notes" rows="2" placeholder="Algo que a profissional precise saber?"></textarea></label>
-      ${dep ? `<div class="dep-box">${icon('pix', 22)}<div><b>Sinal de ${money(dep.amount)} via Pix</b><span>Garante o seu horário. Você paga na próxima tela e tem ${dep.hold} minutos.</span>${dep.policy ? `<small>${esc(dep.policy)}</small>` : ''}</div></div>` : ''}
+      <label class="field"><span>Nome e sobrenome</span><input name="name" autocomplete="name" required value="${esc(saved.name || '')}" placeholder="Como devemos te chamar?"></label>
+      <label class="field"><span>WhatsApp</span><input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="(11) 99999-9999" required value="${esc(phoneFmt(saved.phone || ''))}"><small>A confirmação e o lembrete chegam por aqui.</small></label>
+      <div class="grid2">
+        <label class="field"><span>Aniversário <em>(opcional)</em></span><input name="birthday" type="date" value="${esc(saved.birthday || '')}"></label>
+        <label class="field"><span>Observação <em>(opcional)</em></span><input name="notes" maxlength="500" placeholder="Algo que a profissional precise saber?"></label>
+      </div>
+      ${dep ? `<div class="dep-box">${icon('pix', 22)}<div><b>Sinal de ${money(dep.amount)} via Pix</b><span>Garante o seu horário e é descontado do valor final. Você paga na próxima tela e tem ${dep.hold} minutos.</span>${dep.policy ? `<small>${esc(dep.policy)}</small>` : ''}</div></div>` : ''}
       ${S.salon.bookingNotice ? `<div class="alert pink small">${icon('info')}<div>${esc(S.salon.bookingNotice)}</div></div>` : ''}
       <label class="check small"><input type="checkbox" name="consent" checked> Aceito receber mensagens no WhatsApp sobre meu agendamento.</label>
-      <p class="err-text" id="err"></p>
-    </form></div>
-    <div class="sticky-cta"><div class="in"><div class="grow small"><b>${S.time}</b> · ${fmtDate(S.date, { short: true })}<div class="muted ellipsis">${esc(S.svc.name)}</div></div><button class="btn btn-primary btn-lg" id="go">${dep ? 'Reservar e pagar sinal' : 'Confirmar agendamento'}</button></div></div>`;
+      <p class="err-text" id="err" role="alert"></p>
+      <button class="btn btn-primary btn-lg btn-block" type="button" data-cta2>${dep ? 'Reservar e pagar sinal' : 'Confirmar agendamento'}</button>
+    </form></div>`;
   const f = stage().querySelector('#f');
   maskPhoneInput(f.phone);
-  stage().querySelector('[data-back]').onclick = () => go('horario');
-  document.getElementById('go').onclick = (e) => busy(e.currentTarget, () => submit(f));
+  stage().querySelectorAll('[data-goto]').forEach((b) => b.onclick = () => go(b.dataset.goto));
+  stage().querySelector('[data-cta2]').onclick = (e) => busy(e.currentTarget, () => submit(f));
+  f.onsubmit = (e) => { e.preventDefault(); submit(f); };
 }
 
 async function submit(f) {
@@ -237,7 +379,7 @@ async function submit(f) {
     S.slots = {};
     go('ok');
   } catch (e) {
-    console.error(e);
+    if (e.code !== 'permission-denied') console.error(e); // horário disputado é esperado: só avisa a cliente
     S.slots = {};
     if (e.code === 'permission-denied') { toast('Esse horário acabou de ser reservado por outra pessoa. Escolha outro, por favor.', 'err', 5000); go('horario'); }
     else err.textContent = 'Não foi possível concluir: ' + friendlyError(e);
@@ -261,25 +403,27 @@ function stepDone() {
   if (a.status === 'aguardando_sinal') return stepPay();
   if (a.status === 'cancelado') return stepExpired();
   stopWatch();
-  stage().innerHTML = `<div class="bk-card center">
-    <div class="done-ic">${icon('check', 40)}</div>
-    <h2 class="display" style="font-size:26px">Horário ${a.status === 'confirmado' ? 'confirmado' : 'reservado'}!</h2>
-    <p class="muted mt-s">${esc(firstName(a.clientName))}, te esperamos 💕</p>
-    <div class="summary mt" style="text-align:left">
-      <div><span>Serviço</span><b>${esc(a.serviceName)}</b></div>
-      <div><span>Profissional</span><b>${esc(a.professionalName)}</b></div>
-      <div><span>Quando</span><b>${fmtDate(a.date, { long: true })} às ${a.start}</b></div>
-      ${a.deposit?.status === 'pago' || a.depositPaid ? `<div><span>Sinal</span><b>${money(a.deposit?.amount)} pago ✓</b></div>` : ''}
-      ${S.salon.address ? `<div><span>Onde</span><b>${esc(S.salon.address)}</b></div>` : ''}
+  const pro = proById(a.professionalId);
+  stage().innerHTML = `<div class="bk-card done step-in">
+    <div class="done-ic"><svg viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="24"/><path d="M15 27l7 7 15-16"/></svg></div>
+    <h2 class="display">Horário ${a.status === 'confirmado' ? 'confirmado' : 'reservado'}!</h2>
+    <p class="muted">${esc(firstName(a.clientName))}, te esperamos 💕</p>
+    <div class="review mt">
+      <div class="rv-when"><div class="cal-ic"><small>${MONTHS[parseYmd(a.date).getMonth()].slice(0, 3)}</small><b>${parseYmd(a.date).getDate()}</b></div><div><b>${fmtDate(a.date, { long: true })}</b><span>${a.start} às ${a.end}</span></div></div>
+      <div class="rv-row"><span class="ic-b">${icon('scissors', 18)}</span><div class="grow"><b>${esc(a.serviceName)}</b></div></div>
+      <div class="rv-row">${proAvatar(pro, 36)}<div class="grow"><b>${esc(a.professionalName)}</b></div></div>
+      ${a.deposit?.status === 'pago' || a.depositPaid ? `<div class="rv-row"><span class="ic-b ok">${icon('pix', 18)}</span><div class="grow"><b>Sinal de ${money(a.deposit?.amount)} pago</b><small>descontado no dia</small></div></div>` : ''}
+      ${S.salon.address ? `<div class="rv-row"><span class="ic-b">${icon('map', 18)}</span><div class="grow"><small>${esc(S.salon.address)}</small></div></div>` : ''}
     </div>
-    ${a.notify && S.salon.wa?.enabled ? `<p class="small muted mt">${icon('whatsapp', 14)} Você vai receber a confirmação no WhatsApp ${esc(phoneFmt(a.clientPhone))}.</p>` : ''}
-    ${(S.salon.anamnesis || []).length ? `<div class="intake-cta mt">${icon('clipboard', 20)}<div class="grow" style="text-align:left"><b>Primeira vez aqui?</b><span>Preencha sua ficha de saúde e beleza (1 minuto). Assim a profissional já te recebe sabendo do que precisa.</span></div><button class="btn btn-soft btn-sm" id="intake">Preencher</button></div>` : ''}
-    <div class="stack mt">
-      <a class="btn btn-ghost" href="${icsFor(a)}" download="agendamento.ics">${icon('calendar', 16)} Salvar na minha agenda</a>
-      <button class="btn btn-soft" id="again">Agendar outro serviço</button>
+    ${a.notify && S.salon.wa?.enabled ? `<p class="small muted mt center">${icon('whatsapp', 14)} A confirmação vai chegar no seu WhatsApp ${esc(phoneFmt(a.clientPhone))}.</p>` : ''}
+    ${(S.salon.anamnesis || []).length ? `<div class="intake-cta mt">${icon('clipboard', 20)}<div class="grow"><b>Primeira vez aqui?</b><span>Preencha sua ficha de saúde e beleza (1 minuto). A profissional já te recebe sabendo do que precisa.</span></div><button class="btn btn-soft btn-sm" id="intake">Preencher</button></div>` : ''}
+    <div class="done-actions">
+      <a class="btn btn-primary" href="${icsFor(a)}" download="agendamento.ics">${icon('calendar', 16)} Salvar na agenda do celular</a>
+      ${S.salon.address ? `<a class="btn btn-ghost" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(S.salon.address)}">${icon('nav', 16)} Como chegar</a>` : ''}
       <button class="btn btn-ghost" id="mine">Ver meus horários</button>
+      <button class="btn btn-link" id="again">Agendar outro serviço</button>
     </div></div>`;
-  stage().querySelector('#again').onclick = () => { S.result = null; S.svc = null; go('servico'); };
+  stage().querySelector('#again').onclick = () => { S.result = null; S.svc = null; S.pro = null; S.time = null; S.date = null; go('servico'); };
   stage().querySelector('#mine').onclick = () => { S.view = 'meus'; S.step = 'servico'; render(); };
   stage().querySelector('#intake')?.addEventListener('click', () => { S.view = 'ficha'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
 }
@@ -348,7 +492,7 @@ function stepPay() {
     const now = Date.now();
     await S.db.batch([
       { op: 'update', path: 'appointments', id: a.id, data: { status: 'confirmado', 'deposit.status': 'pago', 'deposit.paidAt': now, 'deposit.method': 'pix' } },
-      { op: 'set', path: 'finance', id: S.db.newId('finance'), data: { type: 'in', category: 'Sinal', description: `Sinal — ${a.serviceName} — ${a.clientName}`, amount: d.amount, date: today(), method: 'pix', status: 'pago', apptId: a.id, clientName: a.clientName, professionalId: a.professionalId, createdAt: now } },
+      { op: 'set', path: 'finance', id: `ap_${a.id}_sinal`, data: { type: 'in', category: 'Sinal', description: `Sinal — ${a.serviceName} — ${a.clientName}`, amount: d.amount, date: today(), method: 'pix', status: 'pago', apptId: a.id, clientName: a.clientName, professionalId: a.professionalId, createdAt: now } },
       { op: 'set', path: `clientIndex/${a.clientPhone}/bookings`, id: a.id, data: { status: 'confirmado' }, merge: true },
     ]);
   });

@@ -63,6 +63,11 @@ service cloud.firestore {
       allow update: if can('settings');
       allow delete: if false;
     }
+    match /settings/plan {
+      // plano contratado: todos leem (inclusive a página pública); só o fornecedor altera (Console/Admin SDK)
+      allow read: if true;
+      allow write: if false;
+    }
     match /settings/owner {
       allow read: if signedIn();
       allow create: if signedIn() && !exists(ownerPath()) && data().uid == request.auth.uid;
@@ -253,6 +258,16 @@ service cloud.firestore {
       allow create: if can('finance') || (can('checkout') && data().type == 'in') || (can('clients') && data().category == 'Pacote');
       allow update: if can('finance') || (can('checkout') && changedOnly(['status', 'method', 'paidAt']));
       allow delete: if can('finance');
+    }
+    match /waChats/{id} {
+      // conversas do menu automático (o robô grava; a equipe só lê e devolve ao robô)
+      allow read: if can('whatsapp');
+      allow update: if can('whatsapp') && changedOnly(['human', 'humanUntil', 'unread', 'resumedAt', 'resumedBy']);
+      allow create, delete: if false;
+    }
+    match /bills/{id} {
+      // contas fixas (aluguel, luz...): só quem cuida do financeiro
+      allow read, write: if can('finance');
     }
     match /closings/{id} {
       allow read: if can('team') || can('finance') || (isUser() && resource.data.professionalId == myPro());

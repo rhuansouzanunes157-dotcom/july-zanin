@@ -6,7 +6,7 @@ import { friendlyError } from '../data.js';
 const st = { q: '' };
 
 export default {
-  id: 'estoque', title: 'Estoque', icon: 'box',
+  id: 'estoque', module: 'estoque', title: 'Estoque', icon: 'box',
   perm: (app) => app.can('stock'),
   badge: () => { const n = S.products.filter((p) => p.active !== false && p.controls !== false && Number(p.stock) <= Number(p.minStock || 0)).length; return n ? `<span class="badge warn">${n}</span>` : ''; },
   actions: () => `<button class="btn btn-primary" id="pr-new">${icon('plus')} <span class="hide-m">Novo produto</span></button>`,

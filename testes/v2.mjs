@@ -8,7 +8,7 @@ const page = await ctx.newPage();
 const errors = [];
 const watchErr = (p) => { p.on('console', (m) => { if (m.type() === 'error') errors.push(`[console] ${m.text()}`); }); p.on('pageerror', (e) => errors.push('[pageerror] ' + e.message)); };
 watchErr(page);
-const db = (p = page) => p.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v2')));
+const db = (p = page) => p.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v3')));
 const ok = (name, cond, info) => { console.log(cond ? 'OK  ' : 'FAIL', name, info !== undefined ? JSON.stringify(info) : ''); if (!cond) errors.push('FAIL ' + name); };
 const closeModals = async () => { await page.evaluate(() => document.querySelectorAll('.modal-wrap [data-close]').forEach((b) => b.click())); await page.waitForTimeout(300); };
 
@@ -91,15 +91,19 @@ await m.setViewportSize({ width: 390, height: 844 });
 await m.goto(base + '/agendar.html');
 await m.waitForSelector('[data-svc="s4"]');
 await m.click('[data-svc="s4"]');
+await m.waitForSelector('[data-pro]');
+ok('etapa de profissional aparece mesmo com uma só', (await m.$$('[data-pro]')).length === 1);
+await m.click('[data-pro]');
 await m.waitForSelector('[data-t]', { timeout: 10000 });
 await m.screenshot({ path: `${shots}/v2-b-horarios.png`, fullPage: true });
 ok('botão lista de espera aparece', !!(await m.$('[data-wl]')));
 await m.click('[data-t]');
+await m.click('[data-cta] >> visible=true');
 await m.waitForSelector('.dep-box');
 await m.fill('[name=name]', 'Cliente Sinal Teste');
 await m.fill('[name=phone]', '11955554444');
 await m.screenshot({ path: `${shots}/v2-b-dados.png`, fullPage: true });
-await m.click('#go');
+await m.click('[data-cta2]');
 await m.waitForSelector('.pix-box svg', { timeout: 8000 });
 const code = await m.textContent('.pix-code code');
 await m.screenshot({ path: `${shots}/v2-b-pix.png`, fullPage: true });
@@ -115,7 +119,7 @@ ok('pagamento confirma o horário', s.appointments[ap[0]].status === 'confirmado
 // 7) lista de espera pública
 await m.click('#again');
 await m.click('[data-svc="s13"]');
-
+await m.waitForSelector('[data-pro]'); await m.click('[data-pro]');
 await m.waitForSelector('[data-wl]', { timeout: 10000 });
 await m.click('[data-wl]');
 await m.waitForSelector('#wf');

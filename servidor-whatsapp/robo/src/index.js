@@ -9,6 +9,8 @@ import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { Evolution } from './evolution.js';
 import { MercadoPago } from './mercadopago.js';
 import { pixPayload } from './pix.js';
+import { menuStep, MENU_TEMPLATES } from './menu.js';
+import { resolvePlan } from './plans.js';
 
 // ---------------------------------------------------------------------------
 // Configuração
@@ -28,6 +30,7 @@ const CFG = {
   mpToken: env('MP_ACCESS_TOKEN', ''),
   mpPayerEmail: env('MP_PAYER_EMAIL', ''),
   mpBase: env('MP_API_URL', 'https://api.mercadopago.com'),
+  defaultPlan: env('PLAN_DEFAULT', 'plus'),
 };
 if (!CFG.evoKey) { console.error('Falta EVOLUTION_API_KEY'); process.exit(1); }
 const EVENTS = ['MESSAGES_UPSERT', 'CONNECTION_UPDATE', 'QRCODE_UPDATED'];
@@ -77,16 +80,29 @@ const rand = (a, b) => a + Math.random() * (b - a);
 // ---------------------------------------------------------------------------
 // Estado em memória (alimentado em tempo real pelo Firestore)
 // ---------------------------------------------------------------------------
-const DEFAULT_WA = { enabled: false, confirm: true, reminder24: true, reminder2h: true, reminder2hHours: 2, cancel: true, replies: true, afterVisit: false, afterVisitHours: 3, survey: true, birthday: false, returnReminder: false, waitlist: true, deposit: true, staffNew: true, staffCancel: true, templates: {} };
+const DEFAULT_WA = { enabled: false, confirm: true, reminder24: true, reminder2h: true, reminder2hHours: 2, cancel: true, replies: true, afterVisit: false, afterVisitHours: 3, survey: true, birthday: false, returnReminder: false, waitlist: true, deposit: true, staffNew: true, staffCancel: true, menu: true, menuHumanHours: 12, ai: false, templates: {} };
 const S = { salon: { name: '' }, wa: DEFAULT_WA, appts: new Map(), staff: new Map(), clients: new Map(), services: new Map(), pros: new Map(), waitlist: new Map(), payments: new Map(), state: 'close', installedAt: null, ready: false };
 
 const waStatusRef = db.doc('settings/waStatus');
 async function setStatus(data) { await waStatusRef.set({ ...data, workerSeen: Date.now(), updatedAt: Date.now() }, { merge: true }); }
 
+// O plano contratado desliga recursos sem mudar o código (settings/plan).
+let PLAN = resolvePlan(null, CFG.defaultPlan);
+function applyWa() {
+  const w = { ...DEFAULT_WA, ...(S.salon.wa || {}), templates: { ...(S.salon.wa?.templates || {}) } };
+  if (!PLAN.has('waMenu')) w.menu = false;
+  if (!PLAN.has('satisfacao')) w.survey = false;
+  if (!PLAN.has('campanhas')) { w.birthday = false; w.returnReminder = false; }
+  if (!PLAN.has('espera')) w.waitlist = false;
+  if (!PLAN.has('pix')) w.deposit = false;
+  if (!PLAN.has('whatsapp')) w.enabled = false;
+  S.wa = w;
+}
 function watch() {
+  db.doc('settings/plan').onSnapshot((d) => { PLAN = resolvePlan(d.data(), CFG.defaultPlan); applyWa(); }, (e) => log.error('plano', e.message));
   db.doc('settings/salon').onSnapshot((d) => {
     S.salon = d.data() || {};
-    S.wa = { ...DEFAULT_WA, ...(S.salon.wa || {}), templates: { ...(S.salon.wa?.templates || {}) } };
+    applyWa();
   }, (e) => log.error('salon', e.message));
   // agendamentos da última semana em diante (pós-atendimento e pesquisa de satisfação)
   const from = addDays(ymd(), -7);
@@ -158,6 +174,7 @@ async function sendOne(m) {
     if (!m.to || !m.text) throw new Error('mensagem sem destino ou texto');
     if (CFG.dryRun) log.info('[DRY_RUN]', m.to, m.text.slice(0, 60));
     else await evo.sendText(phoneKey(m.to), m.text);
+    rememberSent(m.to, m.text);
     await ref.update({ status: 'enviado', sentAt: Date.now() });
     if (m.kind === 'campanha') campaignSentToday.n++;
     log.info('enviado', m.kind, m.to);
@@ -294,7 +311,7 @@ async function confirmDepositPaid(a, info = {}) {
     tx.update(ref, late
       ? { 'deposit.status': 'pago_apos_expirar', 'deposit.paidAt': now, 'deposit.method': 'pix', 'deposit.mpId': info.mpId || null }
       : { status: 'confirmado', 'deposit.status': 'pago', 'deposit.paidAt': now, 'deposit.method': 'pix', 'deposit.mpId': info.mpId || null, confirmedAt: now });
-    tx.set(db.collection('finance').doc(), { type: 'in', category: 'Sinal', description: `Sinal${late ? ' (pago após expirar — verificar devolução)' : ''} — ${cur.serviceName} — ${cur.clientName}`, amount: Number(info.amount ?? cur.deposit?.amount) || 0, date: ymd(), method: 'pix', status: 'pago', apptId: a.id, clientId: cur.clientId || null, clientName: cur.clientName, professionalId: cur.professionalId, createdAt: now, by: 'robo', mpId: info.mpId || null });
+    tx.set(db.collection('finance').doc(`ap_${a.id}_sinal`), { type: 'in', category: 'Sinal', description: `Sinal${late ? ' (pago após expirar — verificar devolução)' : ''} — ${cur.serviceName} — ${cur.clientName}`, amount: Number(info.amount ?? cur.deposit?.amount) || 0, date: ymd(), method: 'pix', status: 'pago', apptId: a.id, clientId: cur.clientId || null, clientName: cur.clientName, professionalId: cur.professionalId, createdAt: now, by: 'robo', mpId: info.mpId || null });
     if (!late && cur.clientPhone) tx.set(db.doc(`clientIndex/${cur.clientPhone}/bookings/${a.id}`), { status: 'confirmado' }, { merge: true });
     return late ? 'late' : 'ok';
   });
@@ -505,23 +522,21 @@ async function onSurvey(phone, clean, pushName) {
   return false;
 }
 
-async function onIncoming(phone, text, pushName) {
-  if (!S.wa.enabled) return;
-  const clean = String(text || '').trim();
-  if (await onSurvey(phone, clean, pushName)) return;
-  if (!S.wa.replies) return;
+// Respostas 1/2 aos lembretes. Devolve true se a mensagem era isso.
+async function onReminderReply(phone, clean, pushName) {
+  if (!S.wa.replies) return false;
   const yes = YES.test(clean), no = NO.test(clean);
-  if (!yes && !no) return;
+  if (!yes && !no) return false;
   const key = phoneMatch(phone);
   const now = Date.now();
   const cand = [...S.appts.values()]
     .filter((a) => ['agendado', 'confirmado'].includes(a.status) && phoneMatch(a.clientPhone) === key && apptTime(a) > now)
     .sort((a, b) => apptTime(a) - apptTime(b));
   const a = cand[0];
-  if (!a) return;
+  if (!a) return false;
   // só reage se o salão mandou mensagem sobre esse horário
   const r = a.reminders || {};
-  if (!r.confirm && !r.r24 && !r.r2h) return;
+  if (!r.confirm && !r.r24 && !r.r2h) return false;
   await db.collection('messages').add({ direction: 'in', from: phoneKey(phone), name: pushName || a.clientName, text: clean.slice(0, 500), kind: yes ? 'replyConfirmed' : 'replyCancelled', apptId: a.id, status: 'recebida', createdAt: now });
   const v = vars(a, S.salon);
   if (yes) {
@@ -529,18 +544,118 @@ async function onIncoming(phone, text, pushName) {
       await db.collection('appointments').doc(a.id).update({ status: 'confirmado', confirmedByClient: true, confirmedAt: now });
       await db.doc(`clientIndex/${a.clientPhone}/bookings/${a.id}`).set({ status: 'confirmado' }, { merge: true }).catch(() => {});
     }
-    await queueMsg({ to: a.clientPhone, name: a.clientName, apptId: a.id, kind: 'replyConfirmed', text: render(S.wa.templates.replyConfirmed, v) });
+    await queueMsg({ to: a.clientPhone, name: a.clientName, apptId: a.id, kind: 'replyConfirmed', text: render(tplOf('replyConfirmed'), v) });
     log.info('cliente confirmou', a.id);
   } else {
-    const batch = db.batch();
-    batch.update(db.collection('appointments').doc(a.id), { status: 'cancelado', cancelledBy: 'cliente', cancelledVia: 'whatsapp', cancelledAt: now });
-    batch.set(db.doc(`clientIndex/${a.clientPhone}/bookings/${a.id}`), { status: 'cancelado' }, { merge: true });
-    const locks = await db.collection('publicSlots').where('professionalId', '==', a.professionalId).where('date', '==', a.date).get();
-    locks.docs.filter((l) => l.data().apptId === a.id).forEach((l) => batch.delete(l.ref));
-    await batch.commit();
-    await queueMsg({ to: a.clientPhone, name: a.clientName, apptId: a.id, kind: 'replyCancelled', text: render(S.wa.templates.replyCancelled, v) });
+    await cancelByClient(a, 'whatsapp');
+    await queueMsg({ to: a.clientPhone, name: a.clientName, apptId: a.id, kind: 'replyCancelled', text: render(tplOf('replyCancelled'), v) });
     log.info('cliente cancelou', a.id);
   }
+  return true;
+}
+const DEFAULT_REPLY = { replyConfirmed: 'Perfeito, {nome}! Presença confirmada para {data} às {hora}. Até lá! 💕', replyCancelled: 'Tudo bem, {nome}. Cancelamos seu horário de {data} às {hora}.\nQuando quiser remarcar: {link}' };
+const tplOf = (k) => S.wa.templates?.[k] || MENU_TEMPLATES[k] || DEFAULT_REPLY[k] || '';
+
+async function cancelByClient(a, via) {
+  const now = Date.now();
+  const batch = db.batch();
+  batch.update(db.collection('appointments').doc(a.id), { status: 'cancelado', cancelledBy: 'cliente', cancelledVia: via, cancelledAt: now });
+  batch.set(db.doc(`clientIndex/${a.clientPhone}/bookings/${a.id}`), { status: 'cancelado' }, { merge: true });
+  const locks = await db.collection('publicSlots').where('professionalId', '==', a.professionalId).where('date', '==', a.date).get();
+  locks.docs.filter((l) => l.data().apptId === a.id).forEach((l) => batch.delete(l.ref));
+  await batch.commit();
+  S.appts.set(a.id, { ...a, status: 'cancelado', cancelledBy: 'cliente', cancelledAt: now });
+}
+
+// ---------------------------------------------------------------------------
+// Menu automático (sem IA) e passagem para a equipe
+// ---------------------------------------------------------------------------
+const sentRecently = new Map(); // textos que o próprio robô enviou (para reconhecer quando a equipe digita no celular)
+function rememberSent(to, text) {
+  const now = Date.now();
+  sentRecently.set(`${phoneMatch(to)}|${String(text).slice(0, 80)}`, now);
+  for (const [k, t] of sentRecently) if (now - t > 10 * 60000) sentRecently.delete(k);
+}
+const chatRef = (phone) => db.collection('waChats').doc(phoneKey(phone));
+const isStaffNumber = (phone) => {
+  const k = phoneMatch(phone);
+  if (S.salon.phone && phoneMatch(S.salon.phone) === k) return true;
+  for (const st of S.staff.values()) if (st?.phone && phoneMatch(st.phone) === k) return true;
+  return false;
+};
+function upcomingOf(phone) {
+  const key = phoneMatch(phone); const now = Date.now();
+  return [...S.appts.values()].filter((a) => ['agendado', 'confirmado', 'aguardando_sinal'].includes(a.status) && phoneMatch(a.clientPhone) === key && apptTime(a) > now).sort((a, b) => apptTime(a) - apptTime(b));
+}
+const clientNameOf = (phone, pushName) => {
+  const k = phoneMatch(phone);
+  for (const c of S.clients.values()) if (c.phone && phoneMatch(c.phone) === k) return c.name;
+  return pushName || '';
+};
+
+async function handoff(phone, name, reason) {
+  const hours = Math.max(1, Number(S.wa.menuHumanHours) || 12);
+  const now = Date.now();
+  await chatRef(phone).set({ phone: phoneKey(phone), name: name || '', human: true, humanSince: now, humanUntil: now + hours * 3600000, humanReason: reason, updatedAt: now }, { merge: true });
+  if (S.salon.phone && !isStaffNumber(phone) ) {
+    await queueMsg({ to: S.salon.phone, name: 'Salão', kind: 'menuAlert', text: render(tplOf('menuAlertSalon'), { nome_completo: name || 'Cliente', telefone_cliente: phoneKey(phone), horas: hours }) });
+  }
+  log.info('conversa passada para a equipe', phoneKey(phone), reason);
+}
+
+async function onIncoming(phone, text, pushName) {
+  if (!S.wa.enabled) return;
+  const clean = String(text || '').trim();
+  if (!clean) return;
+  if (await onSurvey(phone, clean, pushName)) return;
+  const now = Date.now();
+  const menuOn = S.wa.menu !== false && !isStaffNumber(phone);
+  const ref = chatRef(phone);
+  const chat = menuOn ? ((await ref.get()).data() || {}) : {};
+  // equipe atendendo esta conversa: robô fica em silêncio (só registra)
+  if (menuOn && chat.humanUntil > now) {
+    await ref.set({ lastIn: now, unread: (chat.unread || 0) + 1, updatedAt: now }, { merge: true });
+    await db.collection('messages').add({ direction: 'in', from: phoneKey(phone), name: pushName || chat.name || '', text: clean.slice(0, 500), kind: 'humano', status: 'recebida', createdAt: now });
+    return;
+  }
+  // "1"/"2" logo depois do menu são opções do menu; senão, podem ser resposta ao lembrete
+  const lastReminder = Math.max(0, ...upcomingOf(phone).map((a) => Math.max(a.reminders?.confirm || 0, a.reminders?.r24 || 0, a.reminders?.r2h || 0)));
+  const menuContext = menuOn && chat.lastMenuAt && now - chat.lastMenuAt < 30 * 60000 && chat.lastMenuAt > lastReminder;
+  if (!menuContext && await onReminderReply(phone, clean, pushName)) return;
+  if (!menuOn) return;
+  // trava anti-loop (ex.: outro robô respondendo): no máximo 20 respostas por hora por conversa
+  const win = chat.rateAt && now - chat.rateAt < 3600000 ? chat : { rateAt: now, rateN: 0 };
+  if ((win.rateN || 0) >= 20) { log.warn('menu: limite por hora atingido', phoneKey(phone)); return; }
+  const name = clientNameOf(phone, pushName);
+  const step = menuStep({ text: clean, chat, now, salon: S.salon, services: [...S.services.values()], pros: [...S.pros.values()], appts: upcomingOf(phone), link: CFG.bookingUrl || S.salon.bookingUrl || '', name, tpl: tplOf, cancelMinHours: S.salon.cancelMinHours });
+  await db.collection('messages').add({ direction: 'in', from: phoneKey(phone), name: name || pushName || '', text: clean.slice(0, 500), kind: 'menu', status: 'recebida', createdAt: now });
+  for (const t of step.replies) await queueMsg({ to: phoneKey(phone), name, kind: 'menu', text: t });
+  for (const act of step.actions) {
+    if (act.type === 'handoff') await handoff(phone, name, act.reason);
+    else if (act.type === 'cancel') {
+      const a = S.appts.get(act.apptId);
+      if (a && ['agendado', 'confirmado', 'aguardando_sinal'].includes(a.status)) {
+        await cancelByClient(a, 'whatsapp-menu');
+        await queueMsg({ to: a.clientPhone, name: a.clientName, apptId: a.id, kind: 'replyCancelled', text: render(tplOf('replyCancelled'), vars(a, S.salon)) });
+        log.info('cliente cancelou pelo menu', a.id);
+      }
+    }
+  }
+  const { list, listAt, lastMenuAt, unknownAt, lastIn } = step.chat;
+  const sent = step.replies.length + step.actions.filter((a) => a.type === 'cancel').length;
+  await ref.set({ phone: phoneKey(phone), name, list: list || null, listAt: listAt || null, lastMenuAt: lastMenuAt || null, unknownAt: unknownAt || null, lastIn, rateAt: win.rateAt, rateN: (win.rateN || 0) + sent, updatedAt: now }, { merge: true });
+}
+
+// A equipe respondeu pelo próprio celular: o robô sai da conversa
+async function onStaffTyped(phone, text) {
+  if (!S.wa.enabled || S.wa.menu === false || isStaffNumber(phone)) return;
+  if (sentRecently.has(`${phoneMatch(phone)}|${String(text).slice(0, 80)}`)) return; // foi o próprio robô
+  const ref = chatRef(phone); const d = (await ref.get()).data();
+  if (!d || !d.lastIn || Date.now() - d.lastIn > 24 * 3600000) return; // só conversas ativas com o robô
+  if (d.humanUntil > Date.now()) return;
+  const hours = Math.max(1, Number(S.wa.menuHumanHours) || 12);
+  await ref.set({ human: true, humanSince: Date.now(), humanUntil: Date.now() + hours * 3600000, humanReason: 'equipe respondeu', updatedAt: Date.now() }, { merge: true });
+  log.info('equipe assumiu a conversa', phoneKey(phone));
 }
 
 // ---------------------------------------------------------------------------
@@ -621,7 +736,13 @@ async function onWebhook(body) {
   } else if (ev === 'messages.upsert') {
     const items = Array.isArray(data) ? data : data?.messages || [data];
     for (const m of items) {
-      if (!m?.key || m.key.fromMe) continue;
+      if (!m?.key) continue;
+      if (m.key.fromMe) {
+        if (/@g\.us$/.test(m.key.remoteJid || '')) continue;
+        const ph = jidToPhone(m.key); const tx = textOf(m.message);
+        if (ph && tx) await onStaffTyped(ph, tx).catch((e) => log.warn('equipe digitou', e.message));
+        continue;
+      }
       if (/@g\.us$/.test(m.key.remoteJid || '')) continue;
       const phone = jidToPhone(m.key);
       const text = textOf(m.message);

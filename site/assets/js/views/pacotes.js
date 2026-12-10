@@ -3,35 +3,38 @@ import { esc, money, parseMoney, sortBy, today, addDays, fmtDate, norm, phoneFmt
 import { icon, empty, modal, toast, busy, confirmDialog, avatar } from '../ui.js';
 import { packageUsage, packageRemaining, openApptForm, openClient } from '../modals.js';
 import { friendlyError } from '../data.js';
+import { FID } from '../ledger.js';
 
 const st = { filter: 'ativos' };
 
 export default {
-  id: 'pacotes', title: 'Pacotes', icon: 'gift',
+  id: 'pacotes', module: 'pacotes', title: 'Pacotes', icon: 'gift',
   perm: (app) => app.can('clients'),
   actions: (app) => app.can('agendaEdit') ? `<button class="btn btn-primary" id="pk-new">${icon('plus')} <span class="hide-m">Vender pacote</span></button>` : '',
   bindActions(el) { el.querySelector('#pk-new')?.addEventListener('click', () => openPackageForm({})); },
   render(el, app) {
     const all = S.packages.map((p) => ({ ...p, _u: packageUsage(p), _r: packageRemaining(p) }));
     const expired = (p) => p.validUntil && p.validUntil < today();
+    const live = (p) => p.status !== 'cancelado';
     const f = {
-      ativos: (p) => p._u.done < p.sessions && !expired(p),
-      agendar: (p) => p._r > 0 && !expired(p),
-      finalizados: (p) => p._u.done >= p.sessions,
-      vencidos: (p) => expired(p) && p._u.done < p.sessions,
-      receber: (p) => p.paidStatus === 'pendente',
+      ativos: (p) => live(p) && p._u.done < p.sessions && !expired(p),
+      agendar: (p) => live(p) && p._r > 0 && !expired(p),
+      finalizados: (p) => live(p) && p._u.done >= p.sessions,
+      vencidos: (p) => live(p) && expired(p) && p._u.done < p.sessions,
+      receber: (p) => live(p) && p.paidStatus === 'pendente',
+      cancelados: (p) => !live(p),
     };
     const list = sortBy(all.filter(f[st.filter]), '-createdAt');
     el.innerHTML = `
-      <div class="chips mb">${[['ativos', 'Em andamento'], ['agendar', 'Com sessões para agendar'], ['receber', 'A receber'], ['vencidos', 'Vencidos'], ['finalizados', 'Finalizados']].map(([k, v]) => `<button class="chip ${st.filter === k ? 'on' : ''}" data-f="${k}">${v} <span style="opacity:.7">${all.filter(f[k]).length}</span></button>`).join('')}</div>
+      <div class="chips mb">${[['ativos', 'Em andamento'], ['agendar', 'Com sessões para agendar'], ['receber', 'A receber'], ['vencidos', 'Vencidos'], ['finalizados', 'Finalizados'], ['cancelados', 'Cancelados']].map(([k, v]) => `<button class="chip ${st.filter === k ? 'on' : ''}" data-f="${k}">${v} <span style="opacity:.7">${all.filter(f[k]).length}</span></button>`).join('')}</div>
       ${list.length ? `<div class="list-cards">${list.map((p) => `<div class="card pro-card">
-        <div class="top-row">${avatar(p.clientName, '#E07A9B', 42)}<div class="grow"><b>${esc(p.clientName)}</b><div class="small muted">${esc(p.serviceName)}</div></div>${p.paidStatus === 'pendente' ? '<span class="badge warn">a receber</span>' : '<span class="badge ok">pago</span>'}</div>
+        <div class="top-row">${avatar(p.clientName, '#E07A9B', 42)}<div class="grow"><b>${esc(p.clientName)}</b><div class="small muted">${esc(p.serviceName)}</div></div>${p.status === 'cancelado' ? '<span class="badge err">cancelado</span>' : p.paidStatus === 'pendente' ? '<span class="badge warn">a receber</span>' : '<span class="badge ok">pago</span>'}</div>
         <div class="hbar-track" style="height:12px"><div class="hbar-fill" style="width:${(p._u.done / p.sessions) * 100}%"></div></div>
         <div class="stat-row"><div><b>${p._u.done}/${p.sessions}</b><span>realizadas</span></div><div><b>${p._u.scheduled}</b><span>agendadas</span></div><div><b>${p._r}</b><span>a agendar</span></div></div>
         <div class="small muted">${money(p.price)} · ${p.validUntil ? `válido até ${fmtDate(p.validUntil)}${expired(p) ? ' <span class="badge err">vencido</span>' : ''}` : 'sem validade'}</div>
         <div class="row wrap">
-          ${p._u.done < p.sessions && p._r > 0 && app.can('agendaEdit') ? `<button class="btn btn-primary btn-sm" data-ag="${p.id}">${icon('calendar', 15)} Agendar sessão</button>` : ''}
-          ${p.paidStatus === 'pendente' && app.can('checkout') ? `<button class="btn btn-ok btn-sm" data-pay="${p.id}">Receber</button>` : ''}
+          ${live(p) && p._u.done < p.sessions && p._r > 0 && app.can('agendaEdit') ? `<button class="btn btn-primary btn-sm" data-ag="${p.id}">${icon('calendar', 15)} Agendar sessão</button>` : ''}
+          ${live(p) && p.paidStatus === 'pendente' && app.can('checkout') ? `<button class="btn btn-ok btn-sm" data-pay="${p.id}">Receber</button>` : ''}
           <button class="btn btn-ghost btn-sm" data-det="${p.id}">Detalhes</button>
         </div></div>`).join('')}</div>` : empty('Nenhum pacote aqui.', 'gift')}`;
     el.querySelectorAll('[data-f]').forEach((b) => b.onclick = () => { st.filter = b.dataset.f; app.refresh(); });
@@ -57,16 +60,47 @@ function packageDetails(p) {
       ${p.notes ? `<p class="mt-s">${esc(p.notes)}</p>` : ''}
       <h4 class="section-title">Sessões</h4>
       ${u.list.length ? `<table class="tbl"><tbody>${sortBy(u.list, 'date').map((a, i) => `<tr><td>${i + 1}ª</td><td>${fmtDate(a.date)} ${a.start}</td><td>${esc(a.professionalName)}</td><td><span class="badge ${a.status === 'concluido' ? 'ok' : 'info'}">${a.status === 'concluido' ? 'realizada' : 'agendada'}</span></td></tr>`).join('')}</tbody></table>` : '<p class="muted small">Nenhuma sessão agendada ainda.</p>'}`,
-    footer: `${S.isAdmin ? `<button class="btn btn-ghost" id="pkd-del" style="margin-right:auto;color:var(--err)">${icon('trash', 16)} Excluir</button>` : ''}${p.clientId ? '<button class="btn btn-ghost" id="pkd-cli">Ficha da cliente</button>' : ''}<button class="btn btn-primary" data-close>Fechar</button>`,
+    footer: `${S.isAdmin && p.status !== 'cancelado' ? `<button class="btn btn-ghost" id="pkd-del" style="margin-right:auto;color:var(--err)">${icon('x', 16)} Cancelar pacote</button>` : ''}${p.clientId ? '<button class="btn btn-ghost" id="pkd-cli">Ficha da cliente</button>' : ''}<button class="btn btn-primary" data-close>Fechar</button>`,
   });
   m.$('#pkd-cli')?.addEventListener('click', () => { m.close(); openClient(p.clientId); });
-  m.$('#pkd-del')?.addEventListener('click', async () => {
-    if (!(await confirmDialog({ title: 'Excluir pacote', text: 'Excluir o pacote e os lançamentos financeiros ligados a ele? As sessões já agendadas continuam na agenda.', ok: 'Excluir', danger: true }))) return;
+  m.$('#pkd-del')?.addEventListener('click', () => { m.close(); cancelPackage(p); });
+}
+
+/** Cancelar pacote: devolve o proporcional das sessões não usadas (ou ajusta o que falta receber). Nunca apaga receita já recebida. */
+function cancelPackage(p) {
+  const u = packageUsage(p);
+  const n = Number(p.sessions) || 1; const unit = round2((Number(p.price) || 0) / n);
+  const usedValue = round2(Math.min(p.price, unit * u.done));
+  const paid = p.paidStatus !== 'pendente';
+  const suggested = paid ? round2(Math.max(0, p.price - usedValue)) : 0;
+  const future = u.list.filter((a) => a.status !== 'concluido');
+  const m = modal({
+    title: 'Cancelar pacote', size: 'sm',
+    body: `<div class="stack"><p>${esc(p.clientName)} — ${esc(p.serviceName)}: <b>${u.done} de ${n}</b> sessões realizadas (${money(unit)} cada).</p>
+      ${paid ? `<label class="field"><span>Valor a devolver</span><input id="pc-v" inputmode="decimal" value="${String(suggested).replace('.', ',')}"><small>Sugestão: sessões não usadas. Coloque 0 se não houver devolução.</small></label>
+      <label class="field"><span>Devolvido por</span><select id="pc-m">${Object.entries(PAY_METHODS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>`
+      : `<div class="alert warn">${icon('info')} O pacote ainda não foi pago. O valor a receber passa a ser só o das sessões já feitas: <b>${money(usedValue)}</b>.</div>`}
+      ${future.length ? `<p class="small muted">${future.length} sessão(ões) agendada(s) continuam na agenda como atendimento avulso, com o preço normal do serviço.</p>` : ''}
+    </div>`,
+    footer: `<button class="btn btn-ghost" data-close>Voltar</button><button class="btn btn-danger" id="pc-ok">Cancelar pacote</button>`,
+  });
+  m.$('#pc-ok').onclick = (e) => busy(e.currentTarget, async () => {
     try {
-      const fins = await S.db.list('finance', { where: [['packageId', '==', p.id]] }).catch(() => []);
-      await S.db.batch([{ op: 'delete', path: 'packages', id: p.id }, ...fins.map((f) => ({ op: 'delete', path: 'finance', id: f.id }))]);
-      toast('Pacote excluído.'); m.close();
-    } catch (e) { toast(friendlyError(e), 'err'); }
+      const now = Date.now();
+      const fresh = await S.db.get('packages', p.id).catch(() => null);
+      if (fresh?.status === 'cancelado') { toast('Este pacote já foi cancelado.'); m.close(); return; }
+      const refund = paid ? round2(Math.min(p.price, Math.max(0, parseMoney(m.$('#pc-v').value)))) : 0;
+      const ops = [{ op: 'update', path: 'packages', id: p.id, data: { status: 'cancelado', cancelledAt: now, refund, cancelledBy: S.user.uid } }];
+      if (refund > 0) ops.push({ op: 'set', path: 'finance', id: FID.pkgRefund(p.id), data: { type: 'out', category: 'Devolução de pacote', description: `Devolução pacote ${p.serviceName} — ${p.clientName}`, amount: refund, date: today(), method: m.$('#pc-m').value, status: 'pago', packageId: p.id, clientId: p.clientId, clientName: p.clientName, createdAt: now, by: S.user.uid } });
+      if (!paid) {
+        const fins = (await S.db.list('finance', { where: [['packageId', '==', p.id]] }).catch(() => [])).filter((f) => f.type === 'in' && f.status === 'pendente');
+        fins.forEach((f, i) => ops.push(i === 0 && usedValue > 0 ? { op: 'update', path: 'finance', id: f.id, data: { amount: usedValue, description: `${f.description} (cancelado: ${u.done} sessão(ões) feitas)` } } : { op: 'delete', path: 'finance', id: f.id }));
+        ops.push({ op: 'update', path: 'packages', id: p.id, data: { price: usedValue } });
+      }
+      const svc = APP.service(p.serviceId);
+      future.forEach((a) => ops.push({ op: 'update', path: 'appointments', id: a.id, data: { packageId: null, price: Number(svc?.price) || 0 } }));
+      await S.db.batch(ops); toast('Pacote cancelado.'); m.close();
+    } catch (err) { toast(friendlyError(err), 'err'); }
   });
 }
 
@@ -130,10 +164,10 @@ export function openPackageForm({ clientId }) {
     const cl = cid && APP.client(cid);
     if (!cl) return toast('Escolha uma cliente cadastrada.', 'err');
     const s = APP.service(m.$('#pk-s').value);
-    const price = parseMoney(m.$('#pk-v').value), status = m.$('#pk-ps').value, method = m.$('#pk-m').value;
+    const price = round2(Math.max(0, parseMoney(m.$('#pk-v').value))), status = m.$('#pk-ps').value, method = m.$('#pk-m').value;
     const id = S.db.newId('packages');
     const ops = [{ op: 'set', path: 'packages', id, data: { clientId: cl.id, clientName: cl.name, clientPhone: cl.phone || '', serviceId: s.id, serviceName: s.name, sessions: Number(m.$('#pk-n').value) || 1, price, paidStatus: status, validUntil: m.$('#pk-val').value || '', notes: m.$('#pk-o').value.trim(), createdAt: Date.now(), by: S.user.uid } }];
-    if (price > 0) ops.push({ op: 'set', path: 'finance', id: S.db.newId('finance'), data: { type: 'in', category: 'Pacote', description: `Pacote ${s.name} — ${cl.name}`, amount: price, date: today(), method, status, packageId: id, clientId: cl.id, clientName: cl.name, createdAt: Date.now(), by: S.user.uid } });
+    if (price > 0) ops.push({ op: 'set', path: 'finance', id: FID.pkg(id), data: { type: 'in', category: 'Pacote', description: `Pacote ${s.name} — ${cl.name}`, amount: price, date: today(), method, status, packageId: id, clientId: cl.id, clientName: cl.name, createdAt: Date.now(), by: S.user.uid } });
     try { await S.db.batch(ops); toast('Pacote vendido!'); m.close(); APP.go('#/pacotes'); } catch (err) { toast(friendlyError(err), 'err'); }
   });
 }

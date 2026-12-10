@@ -32,3 +32,7 @@ export const BRAND = {
 
 // Modo demonstração: sem Firebase configurado OU ?demo=1 na URL
 export const DEMO = !firebaseConfig.apiKey || new URLSearchParams(location.search).has('demo');
+
+// Plano contratado (individual | expansao | plus). Vale enquanto não existir o documento
+// settings/plan no Firebase, que é onde o fornecedor ajusta o plano de cada salão.
+export const DEFAULT_PLAN = 'plus';

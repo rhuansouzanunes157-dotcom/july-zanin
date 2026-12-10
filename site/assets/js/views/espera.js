@@ -37,7 +37,7 @@ export function matchesFor(w, app, limit = 4) {
 }
 
 export default {
-  id: 'espera', title: 'Lista de espera', short: 'Espera', icon: 'hourglass',
+  id: 'espera', module: 'espera', title: 'Lista de espera', short: 'Espera', icon: 'hourglass',
   perm: (app) => app.can('agendaEdit'),
   badge: () => { const n = S.waitlist.filter((w) => w.status === 'ativa').length; return n ? `<span class="nav-badge">${n}</span>` : ''; },
   subtitle: () => 'Quem quer um horário que ainda não abriu',

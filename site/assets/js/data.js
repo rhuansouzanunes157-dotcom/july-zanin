@@ -48,7 +48,7 @@ const clone = (x) => (x == null ? x : JSON.parse(JSON.stringify(x)));
 // ---------------------------------------------------------------------------
 // LocalStore (modo demonstração)
 // ---------------------------------------------------------------------------
-const LS_KEY = 'jz_demo_db_v2';
+const LS_KEY = 'jz_demo_db_v3';
 class LocalStore {
   constructor() {
     this.watchers = new Set();
@@ -67,6 +67,7 @@ class LocalStore {
     return arr;
   }
   apply(ops) {
+    this.load(); // outra aba pode ter gravado: parte sempre do estado mais recente (evita uma aba apagar a outra)
     // valida "create" antes de aplicar (atomicidade)
     for (const o of ops) if (o.op === 'create' && this.data[o.path]?.[o.id]) {
       const e = new Error('Documento já existe'); e.code = 'permission-denied'; throw e;
@@ -85,6 +86,7 @@ class LocalStore {
   }
 }
 
+const locked = (fn) => (navigator.locks?.request ? navigator.locks.request('jz-demo-db', async () => fn()) : Promise.resolve().then(fn));
 function makeLocalDb() {
   const ls = new LocalStore();
   const delay = (v) => new Promise((r) => setTimeout(() => r(v), 30));
@@ -106,11 +108,14 @@ function makeLocalDb() {
     },
     async list(path, opts) { return delay(ls.query(path, opts)); },
     async get(path, id) { const d = ls.data[path]?.[id]; return delay(d ? { id, ...clone(d) } : null); },
-    async set(path, id, data, o = {}) { ls.apply([{ op: 'set', path, id, data, merge: o.merge }]); return id; },
-    async add(path, data) { const id = uid(20); ls.apply([{ op: 'set', path, id, data }]); return id; },
-    async update(path, id, data) { ls.apply([{ op: 'update', path, id, data }]); },
-    async del(path, id) { ls.apply([{ op: 'delete', path, id }]); },
-    async batch(ops) { await delay(); ls.apply(ops); },
+    // gravações em fila única entre abas (Web Locks): simula a atomicidade do banco real
+    async set(path, id, data, o = {}) { await locked(() => ls.apply([{ op: 'set', path, id, data, merge: o.merge }])); return id; },
+    async add(path, data) { const id = uid(20); await locked(() => ls.apply([{ op: 'set', path, id, data }])); return id; },
+    async update(path, id, data) { await locked(() => ls.apply([{ op: 'update', path, id, data }])); },
+    async del(path, id) { await locked(() => ls.apply([{ op: 'delete', path, id }])); },
+    async batch(ops) { await delay(); await locked(() => ls.apply(ops)); },
+    /** Cria só se não existir (atômico). Devolve true se criou. */
+    async createIfMissing(path, id, data) { try { await locked(() => ls.apply([{ op: 'create', path, id, data }])); return true; } catch (e) { if (e.code === 'permission-denied') return false; throw e; } },
   };
   return db;
 }
@@ -207,6 +212,10 @@ async function makeFirebase() {
     async add(path, data) { const r = await F.addDoc(F.collection(fs, path), data); return r.id; },
     async update(path, id, data) { await F.updateDoc(F.doc(fs, path, id), fixDel(data)); },
     async del(path, id) { await F.deleteDoc(F.doc(fs, path, id)); },
+    async createIfMissing(path, id, data) {
+      const ref = F.doc(fs, path, id);
+      return F.runTransaction(fs, async (tx) => { const d = await tx.get(ref); if (d.exists()) return false; tx.set(ref, fixDel(data)); return true; });
+    },
     async batch(ops) {
       // Firestore limita 500 operações por lote
       for (let i = 0; i < ops.length; i += 450) {

@@ -55,6 +55,8 @@ CAMPAIGN_DAILY_CAP=150
 # Sinal via Pix automático (opcional): Access Token de produção do Mercado Pago
 MP_ACCESS_TOKEN=
 MP_PAYER_EMAIL=
+# Plano do sistema quando não houver settings/plan no Firebase: individual, expansao ou plus
+PLAN_DEFAULT=plus
 ENV
   chmod 600 .env
 else

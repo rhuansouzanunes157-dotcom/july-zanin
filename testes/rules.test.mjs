@@ -183,6 +183,35 @@ await t('profissional NÃO vê fechamento das outras', assertFails(getDoc(doc(an
 await t('recepção NÃO cria fechamento', assertFails(setDoc(doc(rec, 'closings/k3'), { net: 1 })));
 await t('admin cria fechamento', assertSucceeds(setDoc(doc(admin, 'closings/k4'), { professionalId: 'p_ana', net: 1 })));
 
+console.log('Concorrência e financeiro (v3)');
+{
+  // 8 clientes tentando o mesmo horário ao mesmo tempo: o banco aceita exatamente uma
+  const res = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => booking(env.unauthenticatedContext().firestore(), `race${i}`, { start: '16:00', phone: `55119000000${i}` })));
+  const okN = res.filter((r) => r.status === 'fulfilled').length;
+  await t(`8 reservas simultâneas no mesmo horário: só 1 entra (entraram ${okN})`, okN === 1 ? Promise.resolve() : Promise.reject(new Error('entraram ' + okN)));
+}
+await t('recepção lança receita do atendimento com id fixo', assertSucceeds(setDoc(doc(rec, 'finance/ap_a_bia_svc'), { type: 'in', category: 'Atendimento', amount: 120, status: 'pago', apptId: 'a_bia', date: today })));
+await t('NÃO duplica/reescreve o lançamento (segundo aparelho)', assertFails(setDoc(doc(rec, 'finance/ap_a_bia_svc'), { type: 'in', category: 'Atendimento', amount: 999, status: 'pago', apptId: 'a_bia', date: today })));
+await t('recepção NÃO lança saída (devolução) sem permissão de financeiro', assertFails(setDoc(doc(rec, 'finance/ap_a_bia_sinaldev'), { type: 'out', category: 'Devolução de sinal', amount: 10, status: 'pago', apptId: 'a_bia', date: today })));
+await t('recepção NÃO apaga receita', assertFails(deleteDoc(doc(rec, 'finance/ap_a_bia_svc'))));
+await t('admin desfaz finalização (apaga receita)', assertSucceeds(deleteDoc(doc(admin, 'finance/ap_a_bia_svc'))));
+
+console.log('Contas fixas, conversas do WhatsApp e plano (v4)');
+await t('admin cria conta fixa', assertSucceeds(setDoc(doc(admin, 'bills/b1'), { type: 'out', description: 'Aluguel', amount: 2800, day: 5, active: true })));
+await t('admin cria lançamento da conta fixa com id fixo', assertSucceeds(setDoc(doc(admin, 'finance/bl_b1_203001'), { type: 'out', description: 'Aluguel', amount: 2800, date: '2030-01-05', status: 'pendente', billId: 'b1' })));
+await t('recepção NÃO vê contas fixas', assertFails(getDoc(doc(rec, 'bills/b1'))));
+await t('profissional NÃO cria conta fixa', assertFails(setDoc(doc(ana, 'bills/b2'), { amount: 1 })));
+await t('público NÃO vê contas fixas', assertFails(getDoc(doc(pub, 'bills/b1'))));
+await env.withSecurityRulesDisabled(async (c) => { await setDoc(doc(c.firestore(), 'waChats/5511977776666'), { phone: '5511977776666', name: 'Juliana', human: true, humanUntil: Date.now() + 3600000, unread: 2 }); await setDoc(doc(c.firestore(), 'settings/plan'), { plan: 'plus' }); });
+await t('recepção (WhatsApp) vê conversas com a equipe', assertSucceeds(getDoc(doc(rec, 'waChats/5511977776666'))));
+await t('recepção devolve a conversa ao robô', assertSucceeds(updateDoc(doc(rec, 'waChats/5511977776666'), { human: false, humanUntil: 0, unread: 0, resumedAt: Date.now(), resumedBy: 'u_rec' })));
+await t('NÃO altera outros dados da conversa', assertFails(updateDoc(doc(rec, 'waChats/5511977776666'), { name: 'Outra' })));
+await t('NÃO cria conversa pelo painel', assertFails(setDoc(doc(admin, 'waChats/5511900000000'), { human: true })));
+await t('profissional sem WhatsApp NÃO vê conversas', assertFails(getDoc(doc(ana, 'waChats/5511977776666'))));
+await t('público lê o plano (página de agendamento)', assertSucceeds(getDoc(doc(pub, 'settings/plan'))));
+await t('nem a dona do salão altera o próprio plano', assertFails(setDoc(doc(admin, 'settings/plan'), { plan: 'plus' })));
+await t('público NÃO altera o plano', assertFails(setDoc(doc(pub, 'settings/plan'), { plan: 'plus' })));
+
 console.log(`\n${pass} ok, ${fail} falha(s)`);
 await env.cleanup();
 process.exit(fail ? 1 : 0);

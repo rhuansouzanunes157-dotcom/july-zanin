@@ -3,6 +3,9 @@ import { esc, money, today, addDays, fmtDate, fmtDateRel, monthStart, monthEnd, 
 import { icon, empty, avatar, copyText } from '../ui.js';
 import { openAppt, openApptForm, openClient } from '../modals.js';
 import { matchesFor } from './espera.js';
+import { auditFinance } from '../ledger.js';
+import { dueSummary, pendingAll } from '../contas.js';
+import { panelTour } from '../tour.js';
 
 function greeting() { const h = new Date().getHours(); return h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite'; }
 
@@ -53,8 +56,18 @@ export default {
       if (low.length) alerts.push(`<a href="#/estoque" class="alert warn">${icon('box')}<div><b>${low.length} produto(s) com estoque baixo</b><br><span class="small">${low.slice(0, 4).map((p) => esc(p.name)).join(', ')}</span></div></a>`);
     }
     if (app.can('finance')) {
-      const pend = S.finance.filter((f) => f.type === 'in' && f.status === 'pendente');
-      if (pend.length) alerts.push(`<a href="#/financeiro?tab=receber" class="alert">${icon('wallet')}<div><b>${money(sum(pend, (f) => f.amount))} a receber</b><br><span class="small">${pend.length} lançamento(s) pendente(s)</span></div></a>`);
+      const issues = auditFinance();
+      if (issues.length) alerts.unshift(`<a href="#/financeiro?tab=conferencia" class="alert err">${icon('shield')}<div><b>Conferência do caixa: ${issues.length} ponto(s) para resolver</b><br><span class="small">${issues.slice(0, 2).map((i) => esc(i.title)).join(' · ')}</span></div></a>`);
+    } else if (app.can('checkout')) {
+      const nc = S.appts.filter((a) => a.status === 'concluido' && !a.checkout && !a.packageId);
+      if (nc.length) alerts.unshift(`<a href="#/agenda" class="alert err">${icon('dollar')}<div><b>${nc.length} atendimento(s) concluído(s) sem pagamento registrado</b><br><span class="small">${nc.slice(0, 3).map((a) => esc(a.clientName)).join(', ')}</span></div></a>`);
+    }
+    if (app.can('finance')) {
+      const ds = dueSummary();
+      if (ds.payLate.length) alerts.unshift(`<a href="#/financeiro?tab=pagar" class="alert err">${icon('alert')}<div><b>${ds.payLate.length} conta(s) a pagar atrasada(s) · ${money(ds.payLateSum)}</b><br><span class="small">${ds.payLate.slice(0, 3).map((f) => esc(f.description)).join(' · ')}</span></div></a>`);
+      if (ds.paySoon.length) alerts.push(`<a href="#/financeiro?tab=pagar" class="alert warn">${icon('clock')}<div><b>${ds.paySoon.length} conta(s) vencendo nos próximos 3 dias · ${money(ds.paySoonSum)}</b><br><span class="small">${ds.paySoon.slice(0, 3).map((f) => `${esc(f.description)} (${fmtDate(f.date, { short: true })})`).join(' · ')}</span></div></a>`);
+      const pend = pendingAll('in');
+      if (pend.length) alerts.push(`<a href="#/financeiro?tab=receber" class="alert">${icon('wallet')}<div><b>${money(sum(pend, (f) => f.amount))} a receber</b><br><span class="small">${pend.length} lançamento(s) pendente(s)${ds.recLate.length ? ` · ${ds.recLate.length} atrasado(s)` : ''}</span></div></a>`);
     }
     if (app.can('whatsapp') && S.salon.wa?.enabled) {
       const st = S.waStatus;
@@ -107,13 +120,16 @@ export default {
       <div class="appt-main"><b class="ellipsis">${esc(a.clientName)}</b><span class="ellipsis">${esc(a.serviceName)}${mine ? '' : ` · ${esc(firstName(a.professionalName))}`}</span></div>
       <span class="badge ${STATUS[a.status]?.cls}">${STATUS[a.status]?.label}</span></div>`;
 
+    const tourKey = `jz_tour_${S.user?.uid}`;
+    let showTour = false; try { showTour = !localStorage.getItem(tourKey); } catch {}
     el.innerHTML = `
+      ${showTour ? `<div class="card tour-offer">${icon('sparkle', 22)}<div class="grow"><b>Novo por aqui?</b><span class="small muted">Faça o tour de 1 minuto e conheça cada parte do sistema. O manual completo fica em "Manual", no menu.</span></div><button class="btn btn-primary btn-sm" id="tour-go">${icon('play', 16)} Fazer o tour</button><button class="btn btn-ghost btn-sm" id="tour-no">Agora não</button></div>` : ''}
       <div class="hello"><h2>${greeting()}, ${esc(firstName(S.me?.name))}! 💕</h2>
-        <p>${todayList.length ? `Hoje ${mine ? 'você tem' : 'o salão tem'} <b>${todayList.length}</b> atendimento(s)${pendingConfirm ? ` · ${pendingConfirm} aguardando confirmação` : ''}.` : 'Nenhum atendimento hoje até agora.'}</p></div>
+        <p>${todayList.length ? `Hoje ${mine ? 'você tem' : 'o salão tem'} <b>${todayList.length}</b> atendimento(s)${pendingConfirm ? ` · ${pendingConfirm} de hoje e amanhã sem confirmação da cliente` : ''}.` : 'Nenhum atendimento hoje até agora.'}</p></div>
       <div class="kpis">
         <div class="card kpi"><span class="k-label">${icon('calendar')} Atendimentos hoje</span><span class="k-val">${todayList.length}</span><span class="k-sub">${todayList.filter((a) => a.status === 'concluido').length} concluído(s)</span></div>
         ${app.can('finance') || mine ? `
-        <div class="card kpi"><span class="k-label">${icon('dollar')} ${mine ? 'Meu faturamento no mês' : 'Faturamento do mês'}</span><span class="k-val">${money(monthRev)}</span><span class="k-sub">${delta == null ? 'sem base no mês anterior' : `<span class="${delta >= 0 ? 'trend-up' : 'trend-down'}">${delta >= 0 ? '▲' : '▼'} ${pct(Math.abs(delta))}</span> vs. mesmo período de ${MONTHS[parseYmd(pms).getMonth()].toLowerCase()}`}</span></div>
+        <div class="card kpi k-hero"><span class="k-label">${icon('dollar')} ${mine ? 'Meu faturamento no mês' : 'Faturamento do mês'}</span><span class="k-val">${money(monthRev)}</span><span class="k-sub">${delta == null ? 'sem base no mês anterior' : `<span class="${delta >= 0 ? 'trend-up' : 'trend-down'}">${delta >= 0 ? '▲' : '▼'} ${pct(Math.abs(delta))}</span> vs. mesmo período de ${MONTHS[parseYmd(pms).getMonth()].toLowerCase()}`}</span></div>
         <div class="card kpi"><span class="k-label">${icon(mine ? 'percent' : 'wallet')} ${mine ? 'Minha comissão no mês' : 'Hoje'}</span><span class="k-val">${money(mine ? myComm : todayRev)}</span><span class="k-sub">${mine ? `${monthDone.length} atendimento(s) concluído(s)` : `previsto ${money(todayExpected)}`}</span></div>` : `
         <div class="card kpi"><span class="k-label">${icon('check')} Confirmados hoje</span><span class="k-val">${todayList.filter((a) => a.status === 'confirmado').length}</span><span class="k-sub">de ${todayList.length}</span></div>
         <div class="card kpi"><span class="k-label">${icon('clock')} Próximos 7 dias</span><span class="k-val">${appts.filter((a) => a.date > t && a.date <= addDays(t, 7) && ['agendado', 'confirmado'].includes(a.status)).length}</span><span class="k-sub">agendamentos</span></div>`}
@@ -146,6 +162,8 @@ export default {
           </div>
         </div>
       </div>`;
+    el.querySelector('#tour-go')?.addEventListener('click', () => panelTour(app));
+    el.querySelector('#tour-no')?.addEventListener('click', () => { try { localStorage.setItem(tourKey, '1'); } catch {} app.refresh(); });
     el.querySelectorAll('[data-appt]').forEach((x) => x.onclick = (e) => { e.stopPropagation(); openAppt(x.dataset.appt); });
     el.querySelectorAll('[data-client]').forEach((x) => x.onclick = () => openClient(x.dataset.client));
     el.querySelector('#copy-link').onclick = () => copyText(app.bookingUrl(), 'Link copiado!');

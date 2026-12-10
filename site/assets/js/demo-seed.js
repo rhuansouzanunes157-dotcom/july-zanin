@@ -1,6 +1,6 @@
 // Dados de exemplo para o modo demonstração
 import { DEFAULT_SALON, DEFAULT_HOURS, ROLES } from './defaults.js';
-import { today, addDays, toMin, toHHMM, dow, phoneKey, round2 } from './util.js';
+import { today, addDays, addMonths, toMin, toHHMM, dow, phoneKey, round2 } from './util.js';
 import { hoursFor, lockCreateOps, roundDuration } from './schedule.js';
 
 export const DEMO_ACCOUNTS = [
@@ -171,15 +171,37 @@ export function seedDemo(db, auth) {
   finance.push({ type: 'out', category: 'Comissões', description: 'Vale — Ana Souza (Adiantamento quinzenal)', amount: 200, date: vd, method: 'pix', status: 'pago', payoutId: 'v1', professionalId: 'p_ana', createdAt: Date.now() });
 
   // um bloqueio de exemplo
+  // uma cliente que pediu para falar com a equipe pelo menu do WhatsApp
+  put('waChats', '5511977776666', { phone: '5511977776666', name: 'Juliana Prado', human: true, humanSince: Date.now() - 18 * 60000, humanUntil: Date.now() + 11 * 3600000, humanReason: 'pediu atendimento', unread: 2, lastIn: Date.now() - 4 * 60000, updatedAt: Date.now() });
   put('blocks', 'b1', { professionalId: 'p_bia', date: addDays(t, 2), start: '14:00', end: '16:00', reason: 'Consulta médica' });
   ops.push(...lockCreateOps({ id: 'b1', professionalId: 'p_bia', date: addDays(t, 2), start: '14:00', duration: 120 }, { overwrite: true, kind: 'block' }));
 
-  // despesas
-  const months = [addDays(t, -60), addDays(t, -30), t].map((x) => x.slice(0, 8));
-  months.forEach((m, i) => {
-    finance.push({ type: 'out', category: 'Aluguel', description: 'Aluguel do espaço', amount: 2800, date: m + '05', method: 'pix', status: 'pago', createdAt: Date.now() });
-    finance.push({ type: 'out', category: 'Produtos', description: 'Compra de produtos — distribuidora', amount: 940 + i * 120, date: m + '10', method: 'credito', status: 'pago', createdAt: Date.now() });
-    finance.push({ type: 'out', category: 'Contas (água/luz/internet)', description: 'Energia + internet', amount: 610, date: m + '15', method: 'pix', status: i === 2 ? 'pendente' : 'pago', createdAt: Date.now() });
+  // despesas: contas fixas (lançadas todo mês) + avulsas + uma parcelada
+  const bills = [
+    { id: 'bl_aluguel', type: 'out', description: 'Aluguel do espaço', amount: 2800, day: 5, category: 'Aluguel', supplier: 'Imobiliária Central', method: 'pix' },
+    { id: 'bl_luz', type: 'out', description: 'Energia elétrica', amount: 480, day: 15, category: 'Contas (água/luz/internet)', supplier: 'Companhia de energia', method: 'pix' },
+    { id: 'bl_net', type: 'out', description: 'Internet + telefone', amount: 129.9, day: 20, category: 'Contas (água/luz/internet)', supplier: 'Operadora', method: 'credito' },
+    { id: 'bl_contador', type: 'out', description: 'Contabilidade', amount: 350, day: 10, category: 'Impostos', supplier: 'Escritório contábil', method: 'pix' },
+  ];
+  const curM = t.slice(0, 7);
+  bills.forEach((b) => {
+    const { id, ...rest } = b;
+    put('bills', id, { ...rest, startMonth: addMonths(t.slice(0, 8) + '01', -2).slice(0, 7), active: true, createdAt: Date.now() });
+    [-2, -1, 0].forEach((k) => {
+      const ms = addMonths(t.slice(0, 8) + '01', k); const due = ms.slice(0, 8) + String(b.day).padStart(2, '0');
+      const paid = k < 0 || due < addDays(t, -1);
+      put('finance', `bl_${id}_${ms.slice(0, 7).replace('-', '')}`, { type: 'out', description: b.description, amount: b.id === 'bl_luz' ? 480 + k * 35 : b.amount, date: due, category: b.category, supplier: b.supplier, method: b.method, status: paid ? 'pago' : 'pendente', billId: id, billMonth: ms.slice(0, 7), createdAt: Date.now(), by: 'auto', ...(paid ? { paidAt: Date.now() } : {}) });
+    });
+  });
+  [-2, -1, 0].forEach((k, i) => {
+    const m = addMonths(t.slice(0, 8) + '01', k).slice(0, 8);
+    finance.push({ type: 'out', category: 'Produtos', description: 'Compra de produtos — distribuidora', supplier: 'Distribuidora Beleza', amount: 940 + i * 120, date: m + '08', method: 'credito', status: 'pago', createdAt: Date.now() });
+  });
+  finance.push({ type: 'out', category: 'Produtos', description: 'Boleto tintas e descolorantes', supplier: 'Distribuidora Beleza', amount: 612.4, date: addDays(t, -3), method: 'pix', status: 'pendente', createdAt: Date.now() });
+  finance.push({ type: 'out', category: 'Manutenção', description: 'Manutenção do ar-condicionado', supplier: 'Clima Frio', amount: 260, date: addDays(t, 2), method: 'pix', status: 'pendente', createdAt: Date.now() });
+  [1, 2, 3, 4, 5, 6].forEach((n) => {
+    const d = addMonths(t.slice(0, 8) + '01', n - 3).slice(0, 8) + '12';
+    put('finance', `demo_lav_${n}`, { type: 'out', category: 'Manutenção', description: `Cadeira de lavatório (${n}/6)`, supplier: 'Móveis Salão', amount: 315, date: d, method: 'credito', status: d < t ? 'pago' : 'pendente', part: n, parts: 6, group: 'demo_lav', createdAt: Date.now(), ...(d < t ? { paidAt: Date.now() } : {}) });
   });
   finance.forEach((f, i) => put('finance', 'f' + (i + 1), f));
 

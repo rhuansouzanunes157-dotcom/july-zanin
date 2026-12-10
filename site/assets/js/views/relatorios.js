@@ -18,7 +18,7 @@ function loadRange(app) {
 }
 
 export default {
-  id: 'relatorios', title: 'Relatórios', icon: 'chart',
+  id: 'relatorios', module: 'relatorios', title: 'Relatórios', icon: 'chart',
   perm: (app) => app.can('reports'),
   render(el, app, ctx = {}) {
     const presets = [['mes', 'Este mês'], ['anterior', 'Mês anterior'], ['3m', '3 meses'], ['ano', 'Este ano']];

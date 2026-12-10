@@ -8,6 +8,7 @@ import { icon, modal, toast, confirmDialog, busy, avatar, formData, empty } from
 import { hoursFor, lockCreateOps, lockDeleteOps, lockTimes, freeStarts, overlaps, roundDuration } from './schedule.js';
 import { friendlyError } from './data.js';
 import { openClient, clientAlerts, addPhotos } from './ficha.js';
+import { FID, sinalEntry, depositPaid, depositHeld, depositNeedsDecision, depositLate, reopenOps, resolveDepositOps, apptEntries, checkoutStatusFrom } from './ledger.js';
 
 const ACTIVE = (a) => !['cancelado', 'faltou'].includes(a.status);
 const OPEN = ['aguardando_sinal', 'agendado', 'confirmado', 'atendimento'];
@@ -27,7 +28,7 @@ function indexOp(a) {
 }
 function activePackagesFor(clientId, serviceId) {
   if (!clientId) return [];
-  return S.packages.filter((p) => p.clientId === clientId && (!serviceId || p.serviceId === serviceId) && packageRemaining(p) > 0 && (!p.validUntil || p.validUntil >= today()));
+  return S.packages.filter((p) => p.status !== 'cancelado' && p.clientId === clientId && (!serviceId || p.serviceId === serviceId) && packageRemaining(p) > 0 && (!p.validUntil || p.validUntil >= today()));
 }
 export function packageUsage(p) {
   const list = S.appts.filter((a) => a.packageId === p.id && a.status !== 'cancelado' && a.status !== 'faltou');
@@ -76,6 +77,7 @@ export function openApptForm(pre = {}) {
           ${editing ? `<label class="field"><span>Status</span><select name="status">${Object.entries(STATUS).filter(([k]) => k !== 'concluido' || editing.status === 'concluido').map(([k, v]) => `<option value="${k}" ${k === a.status ? 'selected' : ''}>${v.label}</option>`).join('')}</select></label>` : '<div></div>'}
         </div>
         <label class="field"><span>Observações</span><textarea name="notes" rows="2" placeholder="Ex.: cliente prefere tom mais claro">${esc(a.notes || '')}</textarea></label>
+        ${!editing && pre.carryDeposit ? `<label class="check alert ok" style="margin:0"><input type="checkbox" id="af-carry" checked> Usar o sinal de ${money(pre.carryDeposit.amount)} já pago neste novo horário</label>` : ''}
         ${!editing && waOn ? `<label class="check"><input type="checkbox" name="notify" checked> Enviar confirmação pelo WhatsApp</label>` : ''}
       </form>`,
     footer: `<button class="btn btn-ghost" data-close>Cancelar</button><button class="btn btn-primary" id="af-save">${icon('check')} Salvar</button>`,
@@ -224,6 +226,12 @@ export function openApptForm(pre = {}) {
       if (editing.clientPhone && editing.clientPhone !== phone) ops.push({ op: 'delete', path: `clientIndex/${editing.clientPhone}/bookings`, id });
     } else {
       Object.assign(appt, { status: 'agendado', origin: 'painel', createdAt: Date.now(), createdBy: S.user.uid, notify: d.notify !== false && !!waOn, reminders: {} });
+      const carry = pre.carryDeposit && f.querySelector('#af-carry')?.checked ? pre.carryDeposit : null;
+      if (carry) {
+        appt.deposit = { amount: carry.amount, status: 'pago', mode: 'transferido', fromApptId: carry.fromId, paidAt: Date.now() };
+        appt.status = 'confirmado';
+        ops.push({ op: 'update', path: 'appointments', id: carry.fromId, data: { 'deposit.resolution': 'transferido', 'deposit.transferredTo': id, 'deposit.resolvedAt': Date.now(), 'deposit.resolvedBy': S.user.uid } });
+      }
       ops.push({ op: 'set', path: 'appointments', id, data: appt });
       ops.push(...lockCreateOps({ ...appt, id }, { overwrite: true }));
     }
@@ -265,7 +273,7 @@ export function openAppt(id) {
         <span class="badge ${st.cls}">${st.label}</span>
       </div>
       ${alerts.length ? `<div class="alert err mt-s small">${icon('alert')}<div>${alerts.map(esc).join('<br>')}</div></div>` : ''}
-      ${dep ? `<div class="alert ${dep.status === 'pago' ? 'ok' : 'warn'} mt-s small">${icon('pix')}<div>Sinal de <b>${money(dep.amount)}</b> ${dep.status === 'pago' ? `pago${dep.paidAt ? ` em ${fmtDateTime(dep.paidAt)}` : ''}${dep.mode === 'mercadopago' ? ' (Mercado Pago)' : ''}` : dep.status === 'expirado' ? 'não pago no prazo' : `aguardando pagamento${dep.expiresAt ? ` até ${fmtDateTime(dep.expiresAt)}` : ''}`}</div></div>` : ''}
+      ${dep ? `<div class="alert ${depositNeedsDecision(a) || depositLate(a) ? 'err' : dep.status === 'pago' ? 'ok' : 'warn'} mt-s small">${icon('pix')}<div>Sinal de <b>${money(dep.amount)}</b> ${depositPaid(a) ? `pago${dep.paidAt ? ` em ${fmtDateTime(dep.paidAt)}` : ''}${dep.mode === 'mercadopago' ? ' (Mercado Pago)' : dep.mode === 'transferido' ? ' (transferido de outro horário)' : ''}${dep.status === 'pago_apos_expirar' ? ' <b>depois do prazo</b>' : ''}` : dep.status === 'expirado' ? 'não pago no prazo' : `aguardando pagamento${dep.expiresAt ? ` até ${fmtDateTime(dep.expiresAt)}` : ''}`}${dep.resolution === 'retido' ? ' · <b>retido pelo salão</b>' : dep.resolution === 'devolvido' ? ' · <b>devolvido à cliente</b>' : dep.resolution === 'transferido' ? ' · <b>usado em outro horário</b>' : ''}${depositNeedsDecision(a) || depositLate(a) ? '<br><b>Decida se o sinal fica com o salão ou se devolve.</b>' : ''}</div></div>` : ''}
       <dl class="ap-info">
         <div><dt>Serviço</dt><dd>${esc(a.serviceName)}</dd></div>
         <div><dt>Profissional</dt><dd><span class="dot" style="--c:${color}"></span> ${esc(a.professionalName)}</dd></div>
@@ -288,8 +296,11 @@ export function openAppt(id) {
         ${a.clientPhone ? `<a class="btn btn-wa btn-sm" href="${waLink(a.clientPhone, `Olá, ${firstName(a.clientName)}! `)}" target="_blank" rel="noopener">${icon('whatsapp', 16)} Conversar</a>` : ''}
         ${isActive && canEdit && app.can('whatsapp') && S.salon.wa?.enabled && a.clientPhone ? `<button class="btn btn-ghost btn-sm" data-act="lembrar">${icon('send', 16)} Enviar lembrete</button>` : ''}
         ${co?.paidStatus === 'pendente' && app.can('checkout') ? `<button class="btn btn-ok btn-sm" data-act="pagar">${icon('dollar', 16)} Registrar pagamento</button>` : ''}
+        ${a.status === 'concluido' && !co && canCheckout ? `<button class="btn btn-ok btn-sm" data-act="concluir">${icon('dollar', 16)} Registrar pagamento</button>` : ''}
+        ${(depositNeedsDecision(a) || depositLate(a)) && app.can('finance') ? `<button class="btn btn-primary btn-sm" data-act="decidir-sinal">${icon('pix', 16)} Decidir sinal</button>` : ''}
+        ${a.status === 'concluido' && co && app.can('finance') ? `<button class="btn btn-ghost btn-sm" data-act="reabrir">${icon('undo', 16)} Desfazer finalização</button>` : ''}
         ${a.status === 'concluido' && canEdit ? `<button class="btn btn-ghost btn-sm" data-act="corrigir">${icon('edit', 16)} Corrigir dados</button>` : ''}
-        ${['cancelado', 'faltou'].includes(a.status) && canEdit ? `<button class="btn btn-soft btn-sm" data-act="reagendar">${icon('calendar', 16)} Reagendar</button>` : ''}
+        ${['cancelado', 'faltou'].includes(a.status) && canEdit && a.deposit?.resolution !== 'transferido' ? `<button class="btn btn-soft btn-sm" data-act="reagendar">${icon('calendar', 16)} Reagendar</button>` : ''}
         ${c && app.can('clients') ? `<button class="btn btn-ghost btn-sm" data-act="cliente">${icon('user', 16)} Ficha da cliente</button>` : ''}
         ${c && app.can('clients') && a.status !== 'cancelado' ? `<button class="btn btn-ghost btn-sm" data-act="fotos">${icon('camera', 16)} Fotos antes/depois</button>` : ''}
         ${isActive && canEdit ? `<button class="btn btn-ghost btn-sm" data-act="faltou" style="color:var(--err)">${icon('ban', 16)} Faltou</button>` : ''}
@@ -306,12 +317,18 @@ export function openAppt(id) {
       else if (name === 'concluir') { m.close(); openCheckout(a.id); }
       else if (name === 'concluir-simples') { await setStatus(a, 'concluido'); toast('Atendimento concluído. A recepção registra o pagamento.'); m.close(); }
       else if (name === 'editar') { m.close(); openApptForm({ id: a.id }); }
-      else if (name === 'reagendar') { m.close(); openApptForm({ clientId: a.clientId, clientName: a.clientName, clientPhone: a.clientPhone, professionalId: a.professionalId, serviceId: a.serviceId, duration: a.duration, price: a.price, date: today() }); }
+      else if (name === 'reagendar') { m.close(); const held = depositHeld(a) && a.deposit?.resolution !== 'devolvido' ? depositHeld(a) : 0; openApptForm({ clientId: a.clientId, clientName: a.clientName, clientPhone: a.clientPhone, professionalId: a.professionalId, serviceId: a.serviceId, duration: a.duration, price: a.price, date: today(), carryDeposit: held ? { fromId: a.id, amount: held } : null }); }
+      else if (name === 'decidir-sinal') { m.close(); openDepositDecision(a); }
+      else if (name === 'reabrir') {
+        if (!(await confirmDialog({ title: 'Desfazer finalização', text: `O atendimento volta para <b>confirmado</b>. As receitas lançadas (${money(Math.max(0, (co.total || 0) - (co.deposit || 0)))}) saem do caixa, o estoque usado volta e a comissão é zerada. O sinal, se houver, continua lançado.`, ok: 'Desfazer', danger: true }))) return;
+        await S.db.batch(await reopenOps(a, { by: S.user.uid })); toast('Finalização desfeita. Pode finalizar de novo com os valores certos.'); m.close();
+      }
       else if (name === 'cliente') { m.close(); openClient(a.clientId); }
       else if (name === 'faltou') {
+        if (depositHeld(a)) { m.close(); openCancel(a, 'faltou'); return; }
         if (!(await confirmDialog({ title: 'Marcar falta', text: `Marcar que <b>${esc(a.clientName)}</b> não compareceu? O horário será liberado.`, ok: 'Marcar falta', danger: true }))) return;
         await setStatus(a, 'faltou'); toast('Falta registrada.'); m.close();
-      } else if (name === 'cancelar') { m.close(); openCancel(a); }
+      } else if (name === 'cancelar') { m.close(); openCancel(a, 'cancelado'); }
       else if (name === 'lembrar') {
         const text = renderTemplate(S.salon.wa.templates.reminder24, apptVars(a, { ...S.salon, bookingUrl: app.bookingUrl() }));
         await queueMessage({ to: a.clientPhone, name: a.clientName, text, kind: 'manual', apptId: a.id });
@@ -319,6 +336,8 @@ export function openAppt(id) {
       } else if (name === 'pagar') { m.close(); openPayPending(a); }
       else if (name === 'corrigir') { m.close(); openFixDone(a); }
       else if (name === 'excluir') {
+        const linked = await apptEntries(a.id);
+        if (linked.length) { toast(`Este agendamento tem ${linked.length} lançamento(s) no financeiro (sinal ou devolução). Ele fica como cancelado para o caixa continuar batendo.`, 'err', 6000); return; }
         if (!(await confirmDialog({ title: 'Excluir agendamento', text: 'Excluir definitivamente? Esta ação não pode ser desfeita.', ok: 'Excluir', danger: true }))) return;
         const ops = [{ op: 'delete', path: 'appointments', id: a.id }];
         if (a.clientPhone) ops.push({ op: 'delete', path: `clientIndex/${a.clientPhone}/bookings`, id: a.id });
@@ -333,9 +352,12 @@ export async function confirmDeposit(a, { silent = false } = {}) {
   const dep = a.deposit || {};
   if (!silent && !(await confirmDialog({ title: 'Confirmar sinal', text: `Confirma que o Pix de <b>${money(dep.amount)}</b> de ${esc(a.clientName)} caiu na conta? O horário fica confirmado.`, ok: 'Sinal recebido' }))) return false;
   const now = Date.now();
+  const fresh = await S.db.get('appointments', a.id).catch(() => null);
+  if (fresh && depositPaid(fresh)) { if (!silent) toast('Este sinal já estava registrado.'); return true; }
+  if (fresh && fresh.status !== 'aguardando_sinal') { toast('Este horário não está mais aguardando sinal (foi cancelado ou expirou). Use "Reagendar".', 'err', 5000); return false; }
   const ops = [
     { op: 'update', path: 'appointments', id: a.id, data: { status: 'confirmado', 'deposit.status': 'pago', 'deposit.paidAt': now, 'deposit.method': 'pix', 'deposit.confirmedBy': S.user.uid, updatedAt: now } },
-    { op: 'set', path: 'finance', id: S.db.newId('finance'), data: { type: 'in', category: 'Sinal', description: `Sinal — ${a.serviceName} — ${a.clientName}`, amount: Number(dep.amount) || 0, date: today(), method: 'pix', status: 'pago', apptId: a.id, clientId: a.clientId || null, clientName: a.clientName, professionalId: a.professionalId, createdAt: now, by: S.user.uid } },
+    sinalEntry(a, { by: S.user.uid, now }),
   ];
   if (a.clientPhone) ops.push({ op: 'set', path: `clientIndex/${a.clientPhone}/bookings`, id: a.id, data: { status: 'confirmado' }, merge: true });
   await S.db.batch(ops);
@@ -343,8 +365,8 @@ export async function confirmDeposit(a, { silent = false } = {}) {
   return true;
 }
 
-export async function setStatus(a, status, extra = {}) {
-  const ops = [{ op: 'update', path: 'appointments', id: a.id, data: { status, updatedAt: Date.now(), ...extra } }];
+export async function setStatus(a, status, extra = {}, moreOps = []) {
+  const ops = [{ op: 'update', path: 'appointments', id: a.id, data: { status, updatedAt: Date.now(), ...extra } }, ...moreOps];
   if (ACTIVE(a) && !ACTIVE({ status })) {
     const locks = await fetchLocks(a.professionalId, a.date);
     ops.push(...lockDeleteOps(a, locks));
@@ -353,21 +375,59 @@ export async function setStatus(a, status, extra = {}) {
   await S.db.batch(ops);
 }
 
-function openCancel(a) {
-  const waOn = S.salon.wa?.enabled && S.salon.wa?.cancel && a.clientPhone;
+const depChoice = (a, def) => `<div class="dep-choice">
+  <div class="label">Sinal de ${money(depositHeld(a) || depositPaid(a))} já pago</div>
+  <label class="radio-card"><input type="radio" name="dep" value="retido" ${def === 'retido' ? 'checked' : ''}><div><b>Fica com o salão</b><span>Continua como receita${S.salon.deposit?.policy ? ` (${esc(S.salon.deposit.policy)})` : ''}.</span></div></label>
+  <label class="radio-card"><input type="radio" name="dep" value="devolvido" ${def === 'devolvido' ? 'checked' : ''}><div><b>Devolver para a cliente</b><span>Lança a devolução como saída do caixa.</span></div></label>
+  ${a.status !== 'cancelado' && a.status !== 'faltou' ? `<label class="radio-card"><input type="radio" name="dep" value="" ${!def ? 'checked' : ''}><div><b>Decidir depois</b><span>Usar o sinal se ela reagendar. Fica no alerta até decidir.</span></div></label>` : ''}
+  <label class="field dep-m hidden"><span>Devolvido por</span><select id="dep-m">${Object.entries(PAY_METHODS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+</div>`;
+function bindDepChoice(m) { const upd = () => m.$('.dep-m')?.classList.toggle('hidden', m.$('[name=dep]:checked')?.value !== 'devolvido'); m.$$('[name=dep]').forEach((r) => r.onchange = upd); upd(); }
+
+function openCancel(a, status = 'cancelado') {
+  const waOn = status === 'cancelado' && S.salon.wa?.enabled && S.salon.wa?.cancel && a.clientPhone;
+  const held = depositHeld(a);
   const m = modal({
-    title: 'Cancelar agendamento', size: 'sm',
+    title: status === 'faltou' ? 'Marcar falta' : 'Cancelar agendamento', size: 'sm',
     body: `<div class="stack">
       <p class="muted">${esc(a.clientName)} — ${esc(a.serviceName)}, ${fmtDateRel(a.date)} às ${a.start}</p>
-      <label class="field"><span>Motivo (opcional)</span><input id="cx-r" placeholder="Ex.: cliente pediu para remarcar"></label>
+      ${status === 'cancelado' ? '<label class="field"><span>Motivo (opcional)</span><input id="cx-r" placeholder="Ex.: cliente pediu para remarcar"></label>' : ''}
+      ${held ? depChoice(a, status === 'faltou' ? 'retido' : '') : ''}
       ${waOn ? '<label class="check"><input type="checkbox" id="cx-n" checked> Avisar a cliente pelo WhatsApp</label>' : ''}
     </div>`,
-    footer: `<button class="btn btn-ghost" data-close>Voltar</button><button class="btn btn-danger" id="cx-ok">Cancelar horário</button>`,
+    footer: `<button class="btn btn-ghost" data-close>Voltar</button><button class="btn btn-danger" id="cx-ok">${status === 'faltou' ? 'Marcar falta' : 'Cancelar horário'}</button>`,
   });
+  if (held) bindDepChoice(m);
   m.$('#cx-ok').onclick = (e) => busy(e.currentTarget, async () => {
     try {
-      await setStatus(a, 'cancelado', { cancelledAt: Date.now(), cancelledBy: 'salao', cancelReason: m.$('#cx-r').value.trim(), notifyCancel: !!m.$('#cx-n')?.checked });
-      toast('Agendamento cancelado.'); m.close();
+      const fresh = await S.db.get('appointments', a.id).catch(() => null);
+      if (fresh && !OPEN.includes(fresh.status)) { toast('Este horário já foi alterado em outro aparelho. Feche e abra de novo.', 'err'); m.close(); return; }
+      const extra = status === 'cancelado' ? { cancelledAt: Date.now(), cancelledBy: 'salao', cancelReason: m.$('#cx-r')?.value.trim() || '', notifyCancel: !!m.$('#cx-n')?.checked } : { noShowAt: Date.now() };
+      const res = held ? m.$('[name=dep]:checked')?.value : '';
+      await setStatus(a, status, extra, res ? resolveDepositOps(a, res, { method: m.$('#dep-m')?.value, by: S.user.uid }) : []);
+      toast(status === 'faltou' ? 'Falta registrada.' : 'Agendamento cancelado.'); m.close();
+    } catch (err) { toast(friendlyError(err), 'err'); }
+  });
+}
+
+export function openDepositDecision(a) {
+  const m = modal({
+    title: 'Sinal do horário', size: 'sm',
+    body: `<div class="stack"><p class="muted">${esc(a.clientName)} — ${esc(a.serviceName)}, ${fmtDate(a.date, { short: true })} às ${a.start} · ${a.status === 'faltou' ? 'faltou' : a.status === 'cancelado' ? `cancelado ${a.cancelledBy === 'cliente' ? 'pela cliente' : 'pelo salão'}` : 'Pix pago depois do prazo'}</p>${depChoice({ ...a, status: 'cancelado' }, 'retido')}
+      ${a.status !== 'cancelado' && a.status !== 'faltou' ? '' : '<p class="small muted">Se ela quiser remarcar usando o sinal, use "Reagendar" no agendamento.</p>'}</div>`,
+    footer: `<button class="btn btn-ghost" data-close>Voltar</button><button class="btn btn-primary" id="dd-ok">Confirmar</button>`,
+  });
+  bindDepChoice(m);
+  m.$('#dd-ok').onclick = (e) => busy(e.currentTarget, async () => {
+    try {
+      const fresh = await S.db.get('appointments', a.id).catch(() => null);
+      if (fresh?.deposit?.resolution) { toast('Esse sinal já foi resolvido em outro aparelho.'); m.close(); return; }
+      const res = m.$('[name=dep]:checked').value;
+      const ops = resolveDepositOps(fresh || a, res, { method: m.$('#dep-m')?.value, by: S.user.uid });
+      const cur = fresh || a;
+      const hasEntry = (await apptEntries(a.id)).some((f) => f.category === 'Sinal');
+      if (!hasEntry && depositPaid(cur) && cur.deposit?.mode !== 'transferido') ops.push(sinalEntry(cur, { by: S.user.uid }));
+      await S.db.batch(ops); toast(res === 'devolvido' ? 'Devolução lançada no caixa.' : 'Sinal mantido como receita.'); m.close();
     } catch (err) { toast(friendlyError(err), 'err'); }
   });
 }
@@ -383,14 +443,16 @@ export function openCheckout(id) {
   const pct = app.commissionFor(a.professionalId, a.serviceId);
   const forSale = S.products.filter((p) => p.active !== false && p.forSale);
   const lines = []; // produtos vendidos
-  const depPaid = a.deposit?.status === 'pago' ? Number(a.deposit.amount) || 0 : 0;
+  const depPaid = depositHeld(a);
+  const pkgUnit = pkg ? round2((Number(pkg.price) || 0) / Math.max(1, Number(pkg.sessions) || 1)) : 0;
   const m = modal({
     title: 'Finalizar atendimento', size: 'md',
     body: `
       <div class="ap-head" style="margin-bottom:10px">${avatar(a.clientName, app.proColor(a.professionalId), 44)}
         <div class="grow"><b>${esc(a.clientName)}</b><div class="small muted">${esc(a.serviceName)} · ${esc(a.professionalName)} · ${fmtDateRel(a.date)} ${a.start}</div></div></div>
       <form id="co" class="stack">
-        ${pkg ? `<div class="alert pink">${icon('gift')} Sessão do pacote de ${esc(pkg.serviceName)} — já pago no pacote.</div>` : ''}
+        ${pkg ? `<div class="alert pink">${icon('gift')} Sessão do pacote de ${esc(pkg.serviceName)}: já paga no pacote. A comissão é calculada sobre ${money(pkgUnit)} por sessão.</div>` : ''}
+        ${a.status === 'concluido' ? `<div class="alert warn">${icon('info')} Atendimento já concluído pela profissional. Registre aqui o que a cliente pagou.</div>` : ''}
         ${depPaid ? `<div class="alert ok">${icon('pix')} Sinal de ${money(depPaid)} já pago — descontado do total.</div>` : ''}
         <div class="grid2">
           <label class="field"><span>Valor do serviço</span><input name="price" inputmode="decimal" value="${String(pkg ? 0 : a.price ?? svc?.price ?? 0).replace('.', ',')}"></label>
@@ -405,6 +467,7 @@ export function openCheckout(id) {
         <div class="card card-pad" style="background:var(--surface-2)">
           <div class="row between"><span>Total a receber</span><b id="co-total" style="font-size:22px"></b></div>
           <div class="row between small muted mt-s"><span>Comissão de ${esc(firstName(a.professionalName))} (${pct}%)</span><span id="co-comm"></span></div>
+          <div id="co-exc" class="small mt-s" style="color:var(--err)"></div>
         </div>
         ${(svc?.products || []).length ? `<p class="small muted">${icon('box', 14)} Baixa automática no estoque: ${svc.products.map((x) => `${esc(S.products.find((p) => p.id === x.productId)?.name || '?')} ×${x.qty}`).join(', ')}</p>` : ''}
       </form>`,
@@ -412,12 +475,15 @@ export function openCheckout(id) {
   });
   const f = m.$('#co');
   const calc = () => {
-    const price = parseMoney(f.price.value), disc = parseMoney(f.discount.value);
+    const price = Math.max(0, parseMoney(f.price.value)), disc = Math.min(price, Math.max(0, parseMoney(f.discount.value)));
     const svcNet = Math.max(0, round2(price - disc));
-    const prod = sum(lines, (l) => l.price * l.qty);
+    const prod = round2(sum(lines, (l) => l.price * l.qty));
+    const excess = round2(Math.max(0, depPaid - svcNet - prod));
+    const commBase = pkg ? pkgUnit : svcNet;
     m.$('#co-total').textContent = money(Math.max(0, round2(svcNet + prod - depPaid)));
-    m.$('#co-comm').textContent = money(round2(svcNet * pct / 100));
-    return { price, disc, svcNet, prod };
+    m.$('#co-comm').textContent = money(round2(commBase * pct / 100));
+    m.$('#co-exc').textContent = excess ? `O sinal pago é maior que o total. Fica lançado "a pagar" a devolução de ${money(excess)} para a cliente.` : '';
+    return { price, disc, svcNet, prod, excess, commBase };
   };
   const drawLines = () => {
     const box = m.$('#co-lines'); if (!box) return;
@@ -434,29 +500,33 @@ export function openCheckout(id) {
   });
   f.price.oninput = calc; f.discount.oninput = calc; calc();
   m.$('#co-ok').onclick = (e) => busy(e.currentTarget, async () => {
-    const { disc, svcNet, prod } = calc();
+    const { disc, svcNet, prod, excess, commBase } = calc();
     const method = f.method.value, paidStatus = f.paidStatus.value;
     const total = round2(svcNet + prod);
-    const commissionValue = round2(svcNet * pct / 100);
-    const ops = [{
-      op: 'update', path: 'appointments', id: a.id, data: {
-        status: 'concluido', updatedAt: Date.now(), completedAt: Date.now(),
-        checkout: { total, service: svcNet, discount: disc, products: lines, method, paidStatus, deposit: depPaid, at: Date.now(), by: S.user.uid },
-        commissionPct: pct, commissionValue, price: svcNet + disc,
-      },
-    }];
-    const svcDue = round2(Math.max(0, svcNet - depPaid)); // o sinal já entrou no financeiro quando foi pago
-    const prodDue = round2(Math.max(0, prod - Math.max(0, depPaid - svcNet)));
-    if (svcDue > 0) ops.push({ op: 'set', path: 'finance', id: S.db.newId('finance'), data: { type: 'in', category: 'Atendimento', description: `${a.serviceName} — ${a.clientName}${depPaid ? ' (restante após sinal)' : ''}`, amount: svcDue, date: a.date, method, status: paidStatus, apptId: a.id, clientId: a.clientId || null, clientName: a.clientName, professionalId: a.professionalId, createdAt: Date.now(), by: S.user.uid } });
-    if (prodDue > 0) ops.push({ op: 'set', path: 'finance', id: S.db.newId('finance'), data: { type: 'in', category: 'Venda de produto', description: `${lines.map((l) => `${l.name} ×${l.qty}`).join(', ')} — ${a.clientName}`, amount: prodDue, date: a.date, method, status: paidStatus, apptId: a.id, clientId: a.clientId || null, clientName: a.clientName, professionalId: a.professionalId, createdAt: Date.now(), by: S.user.uid } });
-    // estoque: consumo do serviço + produtos vendidos
+    const commissionValue = round2(commBase * pct / 100);
+    // outro aparelho pode ter finalizado no meio tempo: confere no banco antes de lançar
+    const fresh = await S.db.get('appointments', a.id).catch(() => null);
+    if (fresh?.checkout) { toast('Este atendimento já foi finalizado em outro aparelho.', 'err', 5000); m.close(); return; }
+    if (fresh && ['cancelado', 'faltou'].includes(fresh.status)) { toast('Este horário foi cancelado em outro aparelho.', 'err', 5000); m.close(); return; }
+    // estoque: consumo do serviço + produtos vendidos (guardado para poder estornar depois)
     const moves = new Map();
     for (const x of svc?.products || []) moves.set(x.productId, (moves.get(x.productId) || 0) + Number(x.qty || 0));
     for (const l of lines) moves.set(l.productId, (moves.get(l.productId) || 0) + l.qty);
-    for (const [pid, q] of moves) {
-      const p = S.products.find((x) => x.id === pid);
-      if (p && p.controls !== false) ops.push({ op: 'update', path: 'products', id: pid, data: { stock: S.db.INC(-q) } });
-    }
+    const stock = {};
+    for (const [pid, q] of moves) { const p = S.products.find((x) => x.id === pid); if (p && p.controls !== false && q) stock[pid] = q; }
+    const svcDue = round2(Math.max(0, svcNet - depPaid)); // o sinal já entrou no financeiro quando foi pago
+    const prodDue = round2(Math.max(0, prod - Math.max(0, depPaid - svcNet)));
+    const ops = [{
+      op: 'update', path: 'appointments', id: a.id, data: {
+        status: 'concluido', updatedAt: Date.now(), completedAt: a.completedAt || Date.now(),
+        checkout: { total, service: svcNet, discount: disc, products: lines, method, paidStatus: (svcDue + prodDue) > 0 ? paidStatus : 'pago', deposit: depPaid, depositExcess: excess, commissionBase: commBase, stock, at: Date.now(), by: S.user.uid },
+        commissionPct: pct, commissionValue, price: pkg ? (a.price || 0) : round2(svcNet + disc),
+      },
+    }];
+    if (svcDue > 0) ops.push({ op: 'set', path: 'finance', id: FID.svc(a.id), data: { type: 'in', category: 'Atendimento', description: `${a.serviceName} — ${a.clientName}${depPaid ? ' (restante após sinal)' : ''}`, amount: svcDue, date: a.date, method, status: paidStatus, apptId: a.id, clientId: a.clientId || null, clientName: a.clientName, professionalId: a.professionalId, createdAt: Date.now(), by: S.user.uid } });
+    if (prodDue > 0) ops.push({ op: 'set', path: 'finance', id: FID.prod(a.id), data: { type: 'in', category: 'Venda de produto', description: `${lines.map((l) => `${l.name} ×${l.qty}`).join(', ')} — ${a.clientName}`, amount: prodDue, date: a.date, method, status: paidStatus, apptId: a.id, clientId: a.clientId || null, clientName: a.clientName, professionalId: a.professionalId, createdAt: Date.now(), by: S.user.uid } });
+    if (excess > 0 && app.can('finance')) ops.push({ op: 'set', path: 'finance', id: FID.sinalExcess(a.id), data: { type: 'out', category: 'Devolução de sinal', description: `Devolver diferença do sinal — ${a.clientName}`, amount: excess, date: a.date, method: 'pix', status: 'pendente', apptId: a.id, clientId: a.clientId || null, clientName: a.clientName, createdAt: Date.now(), by: S.user.uid } });
+    for (const [pid, q] of Object.entries(stock)) ops.push({ op: 'update', path: 'products', id: pid, data: { stock: S.db.INC(-q) } });
     if (a.clientPhone) ops.push({ op: 'set', path: `clientIndex/${a.clientPhone}/bookings`, id: a.id, data: { status: 'concluido' }, merge: true });
     try {
       await S.db.batch(ops);

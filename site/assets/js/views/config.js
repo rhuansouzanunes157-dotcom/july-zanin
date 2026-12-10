@@ -5,6 +5,7 @@ import { friendlyError } from '../data.js';
 import { pixPayload, normalizePixKey } from '../pix.js';
 import { qrSvg } from '../qr.js';
 import { DEFAULT_SALON } from '../defaults.js';
+import { MODULES, PLANS, PLAN_ORDER } from '../plans.js';
 
 const st = { tab: 'salao' };
 const BACKUP_COLS = ['settings', 'professionals', 'staffPrivate', 'services', 'clients', 'appointments', 'blocks', 'products', 'packages', 'finance', 'payouts', 'closings', 'reviews', 'waitlist', 'intake', 'users'];
@@ -13,7 +14,7 @@ export default {
   id: 'config', title: 'Configurações', icon: 'settings',
   render(el, app) {
     const admin = app.can('settings');
-    const tabs = [...(admin ? [['salao', 'Salão'], ['online', 'Agendamento online'], ['sinal', 'Sinal via Pix'], ['ficha', 'Ficha de anamnese'], ['feriados', 'Feriados e fechamentos'], ['backup', 'Backup']] : []), ['conta', 'Minha conta']];
+    const tabs = [...(admin ? [['salao', 'Salão'], ['online', 'Agendamento online'], ...(app.has('pix') ? [['sinal', 'Sinal via Pix']] : []), ['ficha', 'Ficha de anamnese'], ['feriados', 'Feriados e fechamentos'], ['backup', 'Backup']] : []), ['conta', 'Minha conta'], ...(admin ? [['plano', `${icon('crown', 15)} Plano`]] : [])];
     if (!tabs.find(([k]) => k === st.tab)) st.tab = tabs[0][0];
     const s = S.salon;
     let body = '';
@@ -31,7 +32,7 @@ export default {
         <label class="field"><span>Cobrança de sinal</span><select name="mode">
           <option value="off" ${d.mode === 'off' ? 'selected' : ''}>Desligada</option>
           <option value="manual" ${d.mode === 'manual' ? 'selected' : ''}>Pix na minha chave (o salão confirma o recebimento)</option>
-          <option value="mercadopago" ${d.mode === 'mercadopago' ? 'selected' : ''}>Mercado Pago (confirmação automática)</option></select></label>
+          ${app.has('mercadopago') || d.mode === 'mercadopago' ? `<option value="mercadopago" ${d.mode === 'mercadopago' ? 'selected' : ''}>Mercado Pago (confirmação automática)</option>` : ''}</select></label>${app.has('mercadopago') ? '' : '<small class="muted">Pix com confirmação automática (Mercado Pago) está no plano Plus.</small>'}
         <div class="grid2">
           <label class="field"><span>Tipo</span><select name="type"><option value="percent" ${d.type === 'percent' ? 'selected' : ''}>Porcentagem do serviço</option><option value="fixed" ${d.type === 'fixed' ? 'selected' : ''}>Valor fixo (R$)</option></select></label>
           <label class="field"><span>Valor</span><input name="value" type="number" min="1" step="0.01" value="${d.value}"></label>
@@ -93,6 +94,7 @@ export default {
       <p class="small muted">Restaurar grava os dados do arquivo por cima dos atuais (mesmos IDs). Use só se algo der errado.</p>
       ${s.lastBackupAt ? `<p class="small muted">Último backup: ${new Date(s.lastBackupAt).toLocaleString('pt-BR')}</p>` : ''}
     </div>`;
+    else if (st.tab === 'plano') body = planoTab();
     else body = `<form id="pw" class="card card-pad stack" style="max-width:460px">
       <p><b>${esc(S.me?.name)}</b><br><span class="small muted">${esc(S.user?.email || '')}</span></p>
       <label class="field"><span>Senha atual</span><input type="password" name="old" autocomplete="current-password"></label>
@@ -101,6 +103,7 @@ export default {
       <div><button class="btn btn-primary" type="submit">Trocar senha</button></div></form>`;
     el.innerHTML = `<div class="tabs">${tabs.map(([k, v]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${v}</button>`).join('')}</div>${body}`;
     el.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { st.tab = b.dataset.tab; app.refresh(); });
+    bindPlano(el);
     const f = el.querySelector('#cfg');
     if (f) {
       if (f.phone) maskPhoneInput(f.phone);
@@ -175,7 +178,7 @@ function bindDeposit(el) {
 
 function bindQuestions(el, app) {
   const box = el.querySelector('#qs'); if (!box) return;
-  const sync = () => box.querySelectorAll('.q-row').forEach((r) => { const q = st.qs[r.dataset.i]; q.q = r.querySelector('[data-f=q]').value; q.type = r.querySelector('[data-f=type]').value; q.detail = r.querySelector('[data-f=detail]').checked; });
+  const sync = () => box.querySelectorAll('.q-row').forEach((r) => { const q = st.qs?.[r.dataset.i]; if (!q) return; q.q = r.querySelector('[data-f=q]').value; q.type = r.querySelector('[data-f=type]').value; q.detail = r.querySelector('[data-f=detail]').checked; });
   box.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { sync(); st.qs.splice(Number(b.dataset.del), 1); app.refresh(); });
   box.querySelectorAll('[data-up]').forEach((b) => b.onclick = () => { sync(); const i = Number(b.dataset.up); [st.qs[i - 1], st.qs[i]] = [st.qs[i], st.qs[i - 1]]; app.refresh(); });
   el.querySelector('#q-add').onclick = () => { sync(); st.qs.push({ id: 'q' + Date.now().toString(36), q: '', type: 'yesno', detail: true }); app.refresh(); };
@@ -183,7 +186,28 @@ function bindQuestions(el, app) {
   el.querySelector('#cp-ficha').onclick = () => copyText(app.bookingUrl().split('#')[0] + '#ficha', 'Link da ficha copiado!');
   el.querySelector('#q-save').onclick = (e) => busy(e.currentTarget, async () => {
     sync();
+    if (!st.qs) return;
     const qs = st.qs.filter((q) => q.q.trim()).map((q) => ({ id: q.id, q: q.q.trim().slice(0, 200), type: q.type, ...(q.type === 'yesno' && q.detail ? { detail: true } : {}) }));
     try { await S.db.set('settings', 'salon', { anamnesis: qs }, { merge: true }); st.qs = null; toast('Perguntas salvas.'); } catch (err) { toast(friendlyError(err), 'err'); }
   });
 }
+
+// ---------------------------------------------------------------------------
+// Plano contratado: o que está incluído (e, na demonstração, trocar de plano para ver a diferença)
+function planoTab() {
+  const groups = {};
+  Object.entries(MODULES).forEach(([k, m]) => { (groups[m.group] ||= []).push([k, m]); });
+  const cur = S.plan;
+  return `<div class="plan-wrap">
+    <div class="card card-pad plan-cur">${icon('crown', 28)}<div><div class="small muted">Seu plano</div><h2>${esc(cur.label)}</h2><p class="small muted">${esc(cur.desc)} ${cur.maxPros < 900 ? `Até ${cur.maxPros} ${cur.maxPros === 1 ? 'profissional' : 'profissionais'} na agenda.` : 'Profissionais ilimitadas.'}</p></div></div>
+    ${S.demo ? `<div class="card card-pad mt"><b>Demonstração: veja o sistema em cada plano</b><p class="small muted mt-s">Troque o plano para ver o que aparece para cada tipo de cliente. Isso só muda nesta demonstração.</p><div class="seg mt-s" id="pl-demo">${PLAN_ORDER.map((k) => `<button type="button" data-plan="${k}" class="${cur.id === k ? 'on' : ''}">${esc(PLANS[k].label)}</button>`).join('')}</div></div>` : ''}
+    <div class="plan-grid mt">${PLAN_ORDER.map((k) => { const p = PLANS[k]; return `<div class="card plan-card ${cur.id === k ? 'on' : ''}"><div class="card-h"><h3>${esc(p.label)}</h3>${cur.id === k ? '<span class="badge pink">atual</span>' : ''}</div><div class="card-b"><p class="small muted">${esc(p.desc)}</p>
+      ${Object.entries(groups).map(([g, list]) => `<div class="plan-g">${esc(g)}</div>${list.map(([mk, m]) => `<div class="plan-f ${p.modules.includes(mk) && !m.soon ? 'yes' : 'no'}">${icon(p.modules.includes(mk) && !m.soon ? 'check' : 'x', 14)} ${esc(m.label)}</div>`).join('')}`).join('')}
+      <div class="plan-f yes">${icon('team', 14)} ${p.maxPros >= 900 ? 'Equipe ilimitada' : `Até ${p.maxPros} ${p.maxPros === 1 ? 'profissional' : 'profissionais'}`}</div>
+    </div></div>`; }).join('')}</div>
+    <p class="small muted mt">Para mudar de plano, fale com o suporte.</p></div>`;
+}
+export function bindPlano(el) {
+  el.querySelectorAll('[data-plan]').forEach((b) => b.onclick = async () => { await S.db.set('settings', 'plan', { plan: b.dataset.plan, updatedAt: Date.now() }); toast(`Demonstração no plano ${PLANS[b.dataset.plan].label}.`); });
+}
+

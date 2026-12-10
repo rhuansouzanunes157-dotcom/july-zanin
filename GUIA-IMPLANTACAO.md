@@ -107,6 +107,7 @@ Painel → **WhatsApp → Conexão → Conectar** → no celular do salão: What
 - Campanhas (sumidas há +60 dias, aniversariantes, VIP) com envio lento: 20–40 s entre mensagens, até 150/dia, só das 9h às 20h.
 - Nunca envia para quem marcou "não receber mensagens" na ficha.
 - Na primeira instalação **não** dispara nada para agendamentos antigos.
+- **Menu automático** (sem IA, sem custo): quando a cliente escreve, responde na hora com 1 serviços e preços (direto do cadastro), 2 agendar (link), 3 meus horários (ver e cancelar), 4 endereço e horário de funcionamento, 5 falar com a equipe. Na opção 5 o salão recebe um aviso e o robô fica em silêncio naquela conversa (12 h por padrão, ou até tocar em "Devolver ao robô" no painel). Se alguém da equipe responder pelo celular, o robô também sai da conversa. Cancelamento com sinal pago ou em cima da hora vai para a equipe. Limite de 20 respostas por hora por conversa e intervalo de 2,5–6 s entre envios, com "digitando…".
 
 ### Manutenção
 ```bash
@@ -140,6 +141,25 @@ O sinal entra no financeiro como "Sinal" e é descontado automaticamente ao fina
 - **App instalável**: no Android/computador aparece "Instalar o app"; no iPhone, Safari → Compartilhar → Adicionar à Tela de Início. Abre mesmo sem internet (os dados sincronizam quando voltar).
 - Fotos: cada foto é reduzida no aparelho (~200 KB). O plano grátis do Firebase guarda 1 GB (≈ 4.000 fotos); acima disso o plano Blaze cobra centavos por GB.
 
+## 6.1 Recursos da versão 3
+
+- **Contas a pagar e a receber** com vencimento, fornecedor, selo de atrasada e aviso no Início (vencidas e vencendo em 3 dias).
+- **Contas fixas** (aluguel, luz, internet, contador): lançadas sozinhas todo mês no dia certo; o valor de um mês pode ser ajustado sem mudar os outros; pausar ou excluir apaga só os lançamentos pendentes futuros.
+- **Parcelado**: divide o valor em N meses, com os centavos acertados na última parcela.
+- **Previsão de caixa** dos próximos 3 meses: contas a receber + agenda marcada (sem o sinal já pago) − contas a pagar − contas fixas, com a média de entradas dos últimos meses como referência.
+- **Conferência do caixa**: confere sozinha se agenda, sinais, pacotes, comissões e financeiro batem e mostra o que resolver.
+- **WhatsApp → Atendimento**: liga o menu automático, mostra as conversas que pediram a equipe e tem um **celular de teste** para conversar como se fosse a cliente (nada é enviado).
+- **Manual** dentro do sistema: primeiros passos com progresso, passo a passo de cada tela, busca, perguntas frequentes e **tour guiado** (oferecido no primeiro acesso).
+
+## 6.2 Planos (para vender a outros salões)
+
+O sistema tem três planos: **Individual** (1 profissional; agenda, online, clientes e ficha, WhatsApp com lembretes e menu, caixa), **Expansão** (até 5 profissionais; + equipe com acessos, comissões, pacotes, estoque, lista de espera, campanhas, pesquisa, contas fixas e previsão, sinal Pix) e **Plus** (ilimitado; + Mercado Pago e, no futuro, atendente com IA).
+
+- O plano de cada salão fica no documento `settings/plan` do Firestore, por exemplo `{ "plan": "expansao" }`. Só o fornecedor altera (pelo Console do Firebase); nem a dona do salão consegue mudar pelo painel.
+- Ajustes avulsos: `{ "plan": "individual", "modules": { "estoque": true }, "maxPros": 2 }`.
+- Sem o documento vale `DEFAULT_PLAN` em `site/assets/js/config.js` (e `PLAN_DEFAULT` no `.env` do robô). Para a July: `plus`.
+- O que não está no plano aparece no menu com uma coroa e uma tela de convite "Disponível no plano X". Em **Configurações → Plano** a cliente vê o comparativo. Na demonstração dá para trocar de plano ali mesmo para mostrar a diferença.
+
 ## 7. Custos
 
 | Item | Valor |
@@ -152,7 +172,7 @@ O sinal entra no financeiro como "Sinal" e é descontado automaticamente ao fina
 
 ## 8. Segurança (resumo)
 
-- Regras do Firestore testadas (79 cenários, incluindo sinal, lista de espera, ficha online, fotos e avaliações): cliente na página pública não lê dados de ninguém, não altera preço, não marca em horário ocupado e só cancela o próprio horário.
+- Regras do Firestore testadas (96 cenários, incluindo sinal, lista de espera, ficha online, fotos, avaliações, contas fixas, conversas do WhatsApp e plano): cliente na página pública não lê dados de ninguém, não altera preço, não marca em horário ocupado e só cancela o próprio horário.
 - Duas clientes não conseguem pegar o mesmo horário ao mesmo tempo: cada 15 min da agenda tem uma "trava" que só pode ser criada uma vez.
 - Profissional não vê o financeiro nem a comissão das colegas; não consegue se dar permissões.
 - Status do WhatsApp só o robô escreve. A chave da Evolution fica só no `.env` da VPS.

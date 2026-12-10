@@ -4,9 +4,10 @@ import { icon, empty, modal, toast, busy, confirmDialog } from '../ui.js';
 import { TEMPLATES, DEFAULT_SALON } from '../defaults.js';
 import { friendlyError } from '../data.js';
 import { queueMessage } from '../modals.js';
+import { menuStep, MENU_TEMPLATES } from '../wa-menu.js';
 
-const st = { tab: 'conexao', tpl: 'confirm', hist: 'todas' };
-const KIND = { confirm: 'Confirmação', reminder24: 'Lembrete véspera', reminder2h: 'Lembrete no dia', cancel: 'Cancelamento', replyConfirmed: 'Resposta: confirmou', replyCancelled: 'Resposta: cancelou', afterVisit: 'Pós-atendimento', birthday: 'Aniversário', surveyThanks: 'Pesquisa', surveyThanksHigh: 'Pesquisa', survey: 'Resposta da pesquisa', returnReminder: 'Retorno', waitlistSlot: 'Lista de espera', depositRequest: 'Pedido de sinal', depositExpired: 'Sinal expirado', staffNew: 'Aviso à equipe', staffCancel: 'Aviso à equipe', manual: 'Manual', campanha: 'Campanha' };
+const st = { tab: 'conexao', tpl: 'confirm', hist: 'todas', sim: null };
+const KIND = { confirm: 'Confirmação', reminder24: 'Lembrete véspera', reminder2h: 'Lembrete no dia', cancel: 'Cancelamento', replyConfirmed: 'Resposta: confirmou', replyCancelled: 'Resposta: cancelou', afterVisit: 'Pós-atendimento', birthday: 'Aniversário', surveyThanks: 'Pesquisa', surveyThanksHigh: 'Pesquisa', survey: 'Resposta da pesquisa', returnReminder: 'Retorno', waitlistSlot: 'Lista de espera', depositRequest: 'Pedido de sinal', depositExpired: 'Sinal expirado', staffNew: 'Aviso à equipe', staffCancel: 'Aviso à equipe', manual: 'Manual', campanha: 'Campanha', menu: 'Menu automático', menuAlert: 'Aviso: cliente quer atendimento', humano: 'Conversa com a equipe' };
 const VARS = ['nome', 'nome_completo', 'servico', 'profissional', 'data', 'dia_semana', 'hora', 'valor', 'salao', 'endereco', 'link', 'nota', 'link_avaliacao', 'dias', 'valor_sinal', 'prazo', 'pix'];
 
 function stateOf() {
@@ -25,22 +26,24 @@ async function sendCmd(cmd, extra = {}) {
 }
 
 export default {
-  id: 'whatsapp', title: 'WhatsApp', icon: 'whatsapp',
+  id: 'whatsapp', module: 'whatsapp', title: 'WhatsApp', icon: 'whatsapp',
   perm: (app) => app.can('whatsapp'),
-  badge: () => { const s = stateOf(); return S.salon.wa?.enabled && s.k !== 'open' ? '<span class="badge err">!</span>' : ''; },
+  badge: () => { const s = stateOf(); if (S.salon.wa?.enabled && s.k !== 'open') return '<span class="badge err">!</span>'; const n = humanChats().length; return n ? `<span class="nav-badge">${n}</span>` : ''; },
   render(el, app, { params }) {
     if (params.tab && st._p !== location.hash) { st.tab = params.tab; st._p = location.hash; }
-    const tabs = [['conexao', 'Conexão'], ['automacoes', 'Automações'], ['mensagens', 'Textos das mensagens'], ['campanhas', 'Campanhas'], ['historico', 'Histórico']];
+    const tabs = [['conexao', 'Conexão'], ...(app.has('waMenu') ? [['atendimento', `Atendimento${humanChats().length ? ` <span class="nav-badge">${humanChats().length}</span>` : ''}`]] : []), ['automacoes', 'Automações'], ['mensagens', 'Textos das mensagens'], ...(app.has('campanhas') ? [['campanhas', 'Campanhas']] : []), ['historico', 'Histórico']];
+    if (!tabs.find(([k]) => k === st.tab)) st.tab = 'conexao';
     const admin = app.can('settings');
     let body = '';
     if (st.tab === 'conexao') body = conexao(admin);
     else if (st.tab === 'automacoes') body = automacoes(admin);
+    else if (st.tab === 'atendimento') body = atendimento(admin, app);
     else if (st.tab === 'mensagens') body = mensagens(admin, app);
     else if (st.tab === 'campanhas') body = campanhas(app, params);
     else body = historico();
     el.innerHTML = `<div class="tabs">${tabs.map(([k, v]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${v}</button>`).join('')}</div>${body}`;
     el.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { st.tab = b.dataset.tab; app.refresh(); });
-    bindConexao(el); bindAuto(el); bindMsgs(el, app); bindCamp(el, app); bindHist(el, app);
+    bindConexao(el); bindAuto(el); bindAtend(el, app); bindMsgs(el, app); bindCamp(el, app); bindHist(el, app);
   },
 };
 
@@ -91,13 +94,13 @@ function automacoes(admin) {
       ${row('replies', 'Entender respostas 1 e 2', 'Confirma ou cancela sozinho e responde a cliente. Cancelamento libera o horário na hora.')}
       ${row('cancel', 'Aviso de cancelamento', 'Quando o salão cancela um horário (você escolhe na hora se avisa).')}
       ${row('afterVisit', 'Agradecimento pós-atendimento', 'Algumas horas depois de finalizado.', `<div class="row mt-s small">Enviar <input type="number" min="1" max="48" data-wan="afterVisitHours" value="${w.afterVisitHours}" style="width:64px;min-height:32px;padding:4px 8px" ${admin ? '' : 'disabled'}> hora(s) depois</div>`)}
-      ${row('survey', 'Pesquisa de satisfação (nota de 1 a 5)', 'A mensagem pós-atendimento pede uma nota. A resposta vira avaliação no painel; nota 4–5 recebe o link do Google, nota baixa gera alerta para você.')}
-      ${row('birthday', 'Feliz aniversário', 'Às 9h do dia do aniversário (precisa da data na ficha).')}
-      ${row('returnReminder', 'Convite de retorno', 'Quando passa o "retorno ideal" do serviço (ex.: 30 dias) e a cliente não marcou de novo. Configure em Serviços.')}
-      ${row('waitlist', 'Avisar a lista de espera', 'Quando um horário compatível é cancelado, avisa as 3 primeiras da fila.')}
-      ${row('deposit', 'Enviar o Pix do sinal', 'Manda o código Pix copia e cola para quem reservou com sinal (configure em Configurações → Sinal via Pix).')}
-      ${row('staffNew', 'Avisar a profissional de novo horário online', 'No WhatsApp cadastrado na Equipe.')}
-      ${row('staffCancel', 'Avisar a profissional quando a cliente cancelar', 'No WhatsApp cadastrado na Equipe.')}
+      ${!S.plan.has('satisfacao') ? '' : row('survey', 'Pesquisa de satisfação (nota de 1 a 5)', 'A mensagem pós-atendimento pede uma nota. A resposta vira avaliação no painel; nota 4–5 recebe o link do Google, nota baixa gera alerta para você.')}
+      ${!S.plan.has('campanhas') ? '' : row('birthday', 'Feliz aniversário', 'Às 9h do dia do aniversário (precisa da data na ficha).')}
+      ${!S.plan.has('campanhas') ? '' : row('returnReminder', 'Convite de retorno', 'Quando passa o "retorno ideal" do serviço (ex.: 30 dias) e a cliente não marcou de novo. Configure em Serviços.')}
+      ${!S.plan.has('espera') ? '' : row('waitlist', 'Avisar a lista de espera', 'Quando um horário compatível é cancelado, avisa as 3 primeiras da fila.')}
+      ${!S.plan.has('pix') ? '' : row('deposit', 'Enviar o Pix do sinal', 'Manda o código Pix copia e cola para quem reservou com sinal (configure em Configurações → Sinal via Pix).')}
+      ${S.plan.maxPros <= 1 ? '' : row('staffNew', 'Avisar a profissional de novo horário online', 'No WhatsApp cadastrado na Equipe.')}
+      ${S.plan.maxPros <= 1 ? '' : row('staffCancel', 'Avisar a profissional quando a cliente cancelar', 'No WhatsApp cadastrado na Equipe.')}
     </div>
   </div>`;
 }
@@ -111,15 +114,95 @@ function bindAuto(el) {
 }
 
 // ---------------------------------------------------------------------------
+// Atendimento: menu automático, conversas com a equipe e simulador
+// ---------------------------------------------------------------------------
+export const humanChats = () => sortBy((S.waChats || []).filter((c) => c.human && (c.humanUntil || 0) > Date.now()), '-humanSince');
+function simCtx(app) {
+  const c = st.sim?.client;
+  const key = c ? phoneKey(c.phone) : '';
+  const appts = c ? sortBy(S.appts.filter((a) => phoneKey(a.clientPhone) === key && ['agendado', 'confirmado', 'aguardando_sinal'].includes(a.status) && new Date(`${a.date}T${a.start}:00`).getTime() > Date.now()), 'date', 'start') : [];
+  const tpls = S.salon.wa?.templates || {};
+  return { salon: S.salon, services: S.services, pros: S.pros, appts, link: app.bookingUrl(), name: c?.name || 'Cliente', tpl: (k) => tpls[k] || MENU_TEMPLATES[k], cancelMinHours: S.salon.cancelMinHours };
+}
+function atendimento(admin, app) {
+  const w = { ...DEFAULT_SALON.wa, ...(S.salon.wa || {}) };
+  const chats = humanChats();
+  if (!st.sim) {
+    const withAppt = S.clients.find((c) => S.appts.some((a) => phoneKey(a.clientPhone) === phoneKey(c.phone) && ['agendado', 'confirmado'].includes(a.status) && a.date >= today()));
+    st.sim = { client: withAppt || S.clients[0] || null, chat: {}, msgs: [] };
+  }
+  const clientOpts = sortBy(S.clients.filter((c) => c.phone), 'name').slice(0, 300);
+  return `<div class="dash-grid wa-atend">
+    <div class="stack">
+      <div class="card card-pad">
+        <div class="setting-row"><div class="txt"><b style="font-size:16px">Menu automático</b><span>Quando uma cliente escreve, o robô responde na hora com opções: serviços e preços, agendar, ver ou cancelar horários, endereço e falar com a equipe. Os preços saem direto do cadastro de Serviços, sempre atualizados.</span></div><label class="switch"><input type="checkbox" data-wa="menu" ${w.menu !== false ? 'checked' : ''} ${admin ? '' : 'disabled'}></label></div>
+        <div class="setting-row"><div class="txt"><b>Quando a cliente pede para falar com a equipe</b><span>O robô avisa o WhatsApp do salão e fica em silêncio naquela conversa por <input type="number" min="1" max="72" data-wan="menuHumanHours" value="${w.menuHumanHours || 12}" style="width:64px;min-height:32px;padding:4px 8px" ${admin ? '' : 'disabled'}> horas. Se alguém da equipe responder pelo celular, ele também sai da conversa sozinho.</span></div></div>
+        ${!w.enabled ? `<div class="alert warn mt-s">${icon('alert')}<div>As mensagens automáticas estão desligadas. Ligue em <a href="#/whatsapp?tab=automacoes" data-goauto>Automações</a> para o menu funcionar.</div></div>` : ''}
+        <p class="tiny muted mt-s">Para evitar bloqueio do número, cada resposta sai com alguns segundos de intervalo e "digitando…", e o robô responde no máximo 20 vezes por hora na mesma conversa. Os textos podem ser editados em <a href="#/whatsapp?tab=mensagens" data-gotpl>Textos das mensagens</a>.</p>
+      </div>
+      <div class="card">
+        <div class="card-h"><h3>${icon('user')} Conversas com a equipe</h3>${chats.length ? `<span class="badge err">${chats.length}</span>` : ''}</div>
+        <div class="card-b">${chats.length ? `<div class="appt-list">${chats.map((c) => `<div class="appt-item" style="cursor:default"><div class="appt-main"><b>${esc(c.name || phoneFmt(c.phone))}</b><span class="small muted">${esc(phoneFmt(c.phone))} · ${esc(c.humanReason || 'pediu atendimento')} · ${fmtDateTime(c.humanSince)}${c.unread ? ` · <b style="color:var(--err)">${c.unread} nova(s)</b>` : ''}</span></div><a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="https://wa.me/${esc(c.phone)}">${icon('whatsapp', 15)} Abrir</a><button class="btn btn-ghost btn-sm" data-resume="${esc(c.id)}">${icon('bot', 15)} Devolver ao robô</button></div>`).join('')}</div>` : `<p class="small muted">Nenhuma cliente esperando. Quando alguém escolher "Falar com a equipe", aparece aqui e no WhatsApp do salão.</p>`}</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>${icon('play')} Teste o atendimento</h3><button class="btn btn-ghost btn-sm" id="sim-reset">${icon('refresh', 15)} Recomeçar</button></div>
+      <div class="card-b">
+        <label class="field"><span>Conversar como a cliente</span><select id="sim-c">${clientOpts.map((c) => `<option value="${c.id}" ${st.sim.client?.id === c.id ? 'selected' : ''}>${esc(c.name)} · ${esc(phoneFmt(c.phone))}</option>`).join('')}</select></label>
+        <div class="wa-phone mt-s"><div class="wa-phone-h">${icon('whatsapp', 16)} ${esc(S.salon.name || 'Salão')}<span class="tiny">simulação · nada é enviado</span></div>
+          <div class="wa-chat" id="sim-chat">${st.sim.msgs.length ? st.sim.msgs.map((m) => `<div class="wa-msg ${m.me ? 'me' : m.sys ? 'sys' : ''}">${waFmt(m.t)}</div>`).join('') : '<div class="wa-msg sys">Escreva como se fosse a cliente. Experimente: "oi", "1", "3", "cancelar 1", "5".</div>'}</div>
+          <form class="wa-input" id="sim-f"><input id="sim-t" placeholder="Mensagem" autocomplete="off" value="${esc(st.simDraft || '')}"><button class="icon-btn" aria-label="Enviar">${icon('send', 18)}</button></form>
+          <div class="wa-quick">${['oi', '1', '2', '3', '4', '5', 'cancelar 1'].map((q) => `<button type="button" class="chip" data-q="${q}">${q}</button>`).join('')}</div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+function waFmt(t) { return esc(t).replace(/\*([^*\n]+)\*/g, '<b>$1</b>').replace(/_([^_\n]+)_/g, '<i>$1</i>').replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>').replace(/\n/g, '<br>'); }
+function bindAtend(el, app) {
+  el.querySelector('[data-gotpl]')?.addEventListener('click', (e) => { e.preventDefault(); st.tab = 'mensagens'; st.tpl = 'menuWelcome'; app.refresh(); });
+  el.querySelectorAll('[data-resume]').forEach((b) => b.onclick = () => busy(b, async () => {
+    try { await S.db.update('waChats', b.dataset.resume, { human: false, humanUntil: 0, unread: 0, resumedAt: Date.now(), resumedBy: S.user.uid }); toast('O robô volta a responder essa cliente.'); } catch (e) { toast(friendlyError(e), 'err'); }
+  }));
+  const f = el.querySelector('#sim-f'); if (!f) return;
+  const chatBox = el.querySelector('#sim-chat'); chatBox.scrollTop = chatBox.scrollHeight;
+  const send = (text) => {
+    if (!text.trim()) return;
+    const now = Date.now();
+    st.sim.msgs.push({ me: true, t: text });
+    if (st.sim.chat.humanUntil > now) { st.sim.msgs.push({ sys: true, t: 'O robô está em silêncio: a equipe está atendendo esta conversa.' }); app.refresh(); return; }
+    const r = menuStep({ ...simCtx(app), text, chat: st.sim.chat, now });
+    st.sim.chat = r.chat;
+    r.replies.forEach((t) => st.sim.msgs.push({ t }));
+    for (const a of r.actions) {
+      if (a.type === 'handoff') { st.sim.chat.humanUntil = now + (Number(S.salon.wa?.menuHumanHours) || 12) * 3600000; st.sim.msgs.push({ sys: true, t: `Aqui o salão recebe o aviso "${st.sim.client?.name || 'Cliente'} pediu atendimento" e o robô sai da conversa.` }); }
+      if (a.type === 'cancel') { const ap = S.appts.find((x) => x.id === a.apptId); const tp = S.salon.wa?.templates?.replyCancelled || TEMPLATES.replyCancelled.text; st.sim.msgs.push({ t: renderTemplate(tp, apptVars(ap, { ...S.salon, bookingUrl: app.bookingUrl() })) }); st.sim.msgs.push({ sys: true, t: 'Na vida real, o horário é cancelado, a vaga é liberada e a profissional e a lista de espera são avisadas. (Na simulação nada muda.)' }); }
+    }
+    app.refresh();
+  };
+  const inp = el.querySelector('#sim-t');
+  inp.oninput = () => { st.simDraft = inp.value; };
+  if (st.simFocus) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  inp.onfocus = () => { st.simFocus = true; }; inp.onblur = () => { setTimeout(() => { if (document.activeElement?.id !== 'sim-t') st.simFocus = false; }, 0); };
+  f.onsubmit = (e) => { e.preventDefault(); const v = inp.value; st.simDraft = ''; st.simFocus = true; send(v); };
+  el.querySelectorAll('[data-q]').forEach((b) => b.onclick = () => send(b.dataset.q));
+  el.querySelector('#sim-reset').onclick = () => { st.sim.chat = {}; st.sim.msgs = []; app.refresh(); };
+  el.querySelector('#sim-c').onchange = (e) => { st.sim = { client: S.clients.find((c) => c.id === e.target.value), chat: {}, msgs: [] }; app.refresh(); };
+}
+
+// ---------------------------------------------------------------------------
 function sampleVars(app) {
   return apptVars({ clientName: 'Mariana Alves', serviceName: 'Escova modeladora', professionalName: app.activePros()[0]?.name || 'July', date: addDays(today(), 1), start: '14:30', price: 70 }, { ...S.salon, bookingUrl: app.bookingUrl() }, { nota: 5, link_avaliacao: S.salon.googleReviewUrl || 'https://g.page/r/seu-salao/review', dias: 32, valor_sinal: 'R$ 21,00', prazo: 30, pix: '00020126360014br.gov.bcb.pix0114+5511999998888…' });
 }
+const TPL_MOD = { afterVisit: 'satisfacao', surveyThanks: 'satisfacao', surveyThanksHigh: 'satisfacao', birthday: 'campanhas', returnReminder: 'campanhas', waitlistSlot: 'espera', depositRequest: 'pix', depositExpired: 'pix', menuWelcome: 'waMenu', menuBook: 'waMenu', menuHuman: 'waMenu', menuHumanClosed: 'waMenu', menuUnknown: 'waMenu', menuAlertSalon: 'waMenu' };
+const tplAllowed = (k) => !TPL_MOD[k] || S.plan.has(TPL_MOD[k]);
 function mensagens(admin, app) {
+  if (!tplAllowed(st.tpl)) st.tpl = 'confirm';
   const tpls = S.salon.wa?.templates || {};
   const cur = tpls[st.tpl] ?? TEMPLATES[st.tpl].text;
   return `<div class="dash-grid">
     <div class="card card-pad stack">
-      <label class="field"><span>Mensagem</span><select id="tp-k">${Object.entries(TEMPLATES).map(([k, v]) => `<option value="${k}" ${k === st.tpl ? 'selected' : ''}>${v.label}</option>`).join('')}</select></label>
+      <label class="field"><span>Mensagem</span><select id="tp-k">${Object.entries(TEMPLATES).filter(([k]) => tplAllowed(k)).map(([k, v]) => `<option value="${k}" ${k === st.tpl ? 'selected' : ''}>${v.label}</option>`).join('')}</select></label>
       <p class="small muted">${TEMPLATES[st.tpl].help}</p>
       <textarea id="tp-t" rows="9" ${admin ? '' : 'readonly'}>${esc(cur)}</textarea>
       <div><div class="small muted mb">Toque para inserir:</div><div class="tpl-vars">${VARS.map((v) => `<code data-var="${v}">{${v}}</code>`).join('')}</div></div>
@@ -225,8 +308,11 @@ export function demoProcessQueue() {
   demoProcessQueue.busy = true;
   setTimeout(async () => {
     const st0 = S.waStatus?.state === 'open';
-    await S.db.batch(q.slice(0, 5).map((m) => ({ op: 'update', path: 'messages', id: m.id, data: st0 ? { status: 'enviado', sentAt: Date.now() } : { status: 'erro', error: 'WhatsApp desconectado' } })));
-    await S.db.set('settings', 'waStatus', { workerSeen: Date.now() }, { merge: true });
+    try {
+      const live = q.slice(0, 5).filter((m) => S.db.store?.data?.messages?.[m.id]?.status === 'fila');
+      if (live.length) await S.db.batch(live.map((m) => ({ op: 'update', path: 'messages', id: m.id, data: st0 ? { status: 'enviado', sentAt: Date.now() } : { status: 'erro', error: 'WhatsApp desconectado' } })));
+      await S.db.set('settings', 'waStatus', { workerSeen: Date.now() }, { merge: true });
+    } catch (e) { console.warn('fila demo', e); }
     demoProcessQueue.busy = false; demoProcessQueue();
   }, 1500);
 }

@@ -1,5 +1,5 @@
 import { S } from '../app.js';
-import { esc, money, today, monthStart, sum, sortBy, phoneFmt, phoneKey, phoneValid, maskPhoneInput, DOW, PRO_COLORS, fmtDate, firstName } from '../util.js';
+import { compressImage, esc, money, today, monthStart, sum, sortBy, phoneFmt, phoneKey, phoneValid, maskPhoneInput, DOW, PRO_COLORS, fmtDate, firstName } from '../util.js';
 import { icon, empty, avatar, modal, toast, busy, confirmDialog, formData } from '../ui.js';
 import { DEFAULT_HOURS, ROLES, PERMS } from '../defaults.js';
 import { friendlyError } from '../data.js';
@@ -8,10 +8,14 @@ export default {
   id: 'equipe', title: 'Equipe', icon: 'team',
   perm: (app) => app.can('team'),
   subtitle: () => `${S.pros.filter((p) => p.active !== false).length} profissional(is) ativa(s)`,
-  actions: () => `<button class="btn btn-ghost hide-m" id="eq-acc">${icon('lock')} Acesso sem agenda</button><button class="btn btn-primary" id="eq-new">${icon('plus')} <span class="hide-m">Nova profissional</span></button>`,
+  actions: () => `${!S.plan.has('equipe') ? '' : '<button class="btn btn-ghost hide-m" id="eq-acc">' + icon('lock') + ' Acesso sem agenda</button>'}<button class="btn btn-primary" id="eq-new">${icon('plus')} <span class="hide-m">Nova profissional</span></button>`,
   bindActions(el, app) {
-    el.querySelector('#eq-new').onclick = () => openProForm(app, null);
-    el.querySelector('#eq-acc').onclick = () => openAccessForm(app, { role: 'recepcao' });
+    el.querySelector('#eq-new').onclick = () => {
+      const n = S.pros.filter((p) => p.active !== false).length;
+      if (n >= S.plan.maxPros) return toast(`Seu plano (${S.plan.label}) permite até ${S.plan.maxPros} ${S.plan.maxPros === 1 ? 'profissional' : 'profissionais'} na agenda. Fale com o suporte para ampliar.`, 'err', 5000);
+      openProForm(app, null);
+    };
+    if (el.querySelector('#eq-acc')) el.querySelector('#eq-acc').onclick = () => openAccessForm(app, { role: 'recepcao' });
   },
   render(el, app) {
     const ms = monthStart(today());
@@ -28,7 +32,7 @@ export default {
           const nSvc = S.services.filter((s) => (s.professionalIds || []).includes(p.id)).length;
           const days = Object.entries(p.hours || {}).filter(([, h]) => h.on).map(([d]) => DOW[d].slice(0, 3)).join(', ');
           return `<div class="card pro-card" style="${p.active === false ? 'opacity:.6' : ''}">
-            <div class="top-row">${avatar(p.name, p.color, 50)}<div class="grow"><b style="font-size:16px">${esc(p.name)}</b><div class="small muted">${esc(p.title || '')}</div></div></div>
+            <div class="top-row">${avatar(p.name, p.color, 50, p.photo)}<div class="grow"><b style="font-size:16px">${esc(p.name)}</b><div class="small muted">${esc(p.title || '')}</div></div></div>
             <div class="meta">
               ${p.active === false ? '<span class="badge">inativa</span>' : ''}
               ${p.bookable !== false && p.active !== false ? '<span class="badge ok">agenda online</span>' : '<span class="badge">fora do online</span>'}
@@ -40,7 +44,7 @@ export default {
             <div class="row wrap">
               <button class="btn btn-soft btn-sm" data-edit="${p.id}">${icon('edit', 15)} Editar</button>
               <button class="btn btn-ghost btn-sm" data-hours="${p.id}">${icon('clock', 15)} Horários</button>
-              <button class="btn btn-ghost btn-sm" data-acc="${p.id}">${icon('lock', 15)} Acesso</button>
+              ${!S.plan.has('equipe') ? '' : `<button class="btn btn-ghost btn-sm" data-acc="${p.id}">${icon('lock', 15)} Acesso</button>`}
             </div>
           </div>`;
         }).join('') || empty('Cadastre a primeira profissional.', 'team')}
@@ -87,6 +91,7 @@ export function openProForm(app, id, tab = 'perfil') {
       <div class="tabs">${[['perfil', 'Perfil'], ['servicos', 'Serviços e comissão'], ['horarios', 'Horários e folgas']].map(([k, v]) => `<button data-tab="${k}" class="${k === tab ? 'on' : ''}">${v}</button>`).join('')}</div>
       <form id="pf">
         <section data-pane="perfil" class="stack">
+          <div class="photo-pick"><span id="pf-av">${avatar(p.name || '?', p.color, 72, p.photo)}</span><div class="stack" style="gap:6px"><b class="small">Foto de perfil</b><span class="tiny muted">Aparece para as clientes na página de agendamento.</span><div class="row"><label class="btn btn-soft btn-sm">${icon('camera', 15)} Escolher foto<input type="file" accept="image/*" id="pf-photo" hidden></label><button type="button" class="btn btn-ghost btn-sm ${p.photo ? '' : 'hidden'}" id="pf-photo-rm">Remover</button></div></div></div>
           <div class="grid2">
             <label class="field"><span>Nome</span><input name="name" value="${esc(p.name)}" required></label>
             <label class="field"><span>Especialidade / cargo</span><input name="title" value="${esc(p.title || '')}" placeholder="Ex.: Manicure"></label>
@@ -124,6 +129,10 @@ export function openProForm(app, id, tab = 'perfil') {
   m.$$('[data-tab]').forEach((b) => b.onclick = () => showTab(b.dataset.tab));
   showTab(tab);
   m.$$('[data-color]').forEach((b) => b.onclick = () => (f.color.value = b.dataset.color));
+  let photo = p.photo || '';
+  const drawAv = () => { m.$('#pf-av').innerHTML = avatar(f.name.value || '?', f.color.value, 72, photo); m.$('#pf-photo-rm').classList.toggle('hidden', !photo); };
+  m.$('#pf-photo').onchange = async (e) => { const file = e.target.files[0]; if (!file) return; try { photo = (await compressImage(file, { max: 360, quality: 0.8, maxBytes: 60000 })).data; drawAv(); } catch (err) { toast(err.message, 'err'); } };
+  m.$('#pf-photo-rm').onclick = () => { photo = ''; drawAv(); };
   const drawEx = () => {
     const keys = Object.keys(dateHours).filter((k) => k >= today()).sort();
     m.$('#pf-ex').innerHTML = keys.length ? keys.map((k) => { const x = dateHours[k]; return `<div class="row between card" style="padding:8px 12px"><span><b>${fmtDate(k)}</b> — ${x.on ? `${x.start}–${x.end}` : `Folga${x.reason ? ` (${esc(x.reason)})` : ''}`}</span><button type="button" class="icon-btn sm" data-rmex="${k}">${icon('trash', 15)}</button></div>`; }).join('') : '<p class="small muted">Nenhuma exceção futura.</p>';
@@ -153,7 +162,7 @@ export function openProForm(app, id, tab = 'perfil') {
     if (d.phone && !phoneValid(d.phone)) { showTab('perfil'); return toast('WhatsApp inválido.', 'err'); }
     const pid = id || S.db.newId('professionals');
     const hours = readHours(m.$('#pf-hours'));
-    const proData = { name: d.name.trim(), title: d.title.trim(), color: d.color, active: d.active, bookable: d.bookable, hours, updatedAt: Date.now() };
+    const proData = { name: d.name.trim(), title: d.title.trim(), color: d.color, photo, active: d.active, bookable: d.bookable, hours, updatedAt: Date.now() };
     const ops = [];
     if (id) {
       const upd = { ...proData };
