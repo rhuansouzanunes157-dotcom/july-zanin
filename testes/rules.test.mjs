@@ -1,0 +1,188 @@
+import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs, writeBatch } from 'firebase/firestore';
+import { readFileSync } from 'node:fs';
+
+const env = await initializeTestEnvironment({ projectId: 'demo-jz', firestore: { rules: readFileSync('firestore.rules', 'utf8'), host: '127.0.0.1', port: 8085 } });
+await env.clearFirestore();
+let pass = 0, fail = 0;
+async function t(name, p) { try { await p; pass++; console.log('  ok  ', name); } catch (e) { fail++; console.log('  FAIL', name, '—', e.message.split('\n')[0]); } }
+
+// ----- dados iniciais (ignora regras)
+const today = new Date().toISOString().slice(0, 10);
+await env.withSecurityRulesDisabled(async (c) => {
+  const db = c.firestore();
+  await setDoc(doc(db, 'settings/salon'), { name: 'July', publicBookingOn: true });
+  await setDoc(doc(db, 'professionals/p_bia'), { name: 'Bia', active: true });
+  await setDoc(doc(db, 'professionals/p_ana'), { name: 'Ana', active: true });
+  await setDoc(doc(db, 'staffPrivate/p_ana'), { phone: '5511999', commission: 50 });
+  await setDoc(doc(db, 'staffPrivate/p_bia'), { phone: '5511888', commission: 40 });
+  await setDoc(doc(db, 'services/s1'), { name: 'Corte', price: 120, duration: 60, professionalIds: ['p_bia'], active: true, online: true });
+  await setDoc(doc(db, 'users/u_admin'), { role: 'admin', active: true, professionalId: null, name: 'July' });
+  await setDoc(doc(db, 'users/u_ana'), { role: 'profissional', active: true, professionalId: 'p_ana', perms: { agendaEdit: true, clients: true } });
+  await setDoc(doc(db, 'users/u_rec'), { role: 'recepcao', active: true, professionalId: null, perms: { agendaAll: true, agendaEdit: true, checkout: true, clients: true, whatsapp: true } });
+  await setDoc(doc(db, 'users/u_off'), { role: 'admin', active: false });
+  await setDoc(doc(db, 'appointments/a_ana'), { professionalId: 'p_ana', date: today, start: '10:00', status: 'agendado', clientName: 'X' });
+  await setDoc(doc(db, 'appointments/a_bia'), { professionalId: 'p_bia', date: today, start: '11:00', status: 'agendado', clientName: 'Y' });
+  await setDoc(doc(db, 'finance/f1'), { type: 'in', amount: 10, status: 'pendente', apptId: 'a_bia', date: today });
+  await setDoc(doc(db, 'finance/f2'), { type: 'in', amount: 10, status: 'pago', apptId: 'a_bia', date: today });
+  await setDoc(doc(db, 'clients/c1'), { name: 'Cli', phone: '5511912345678' });
+});
+
+const pub = env.unauthenticatedContext().firestore();
+const admin = env.authenticatedContext('u_admin').firestore();
+const ana = env.authenticatedContext('u_ana').firestore();
+const rec = env.authenticatedContext('u_rec').firestore();
+const off = env.authenticatedContext('u_off').firestore();
+const stranger = env.authenticatedContext('u_x').firestore();
+
+function booking(db, id, { start = '14:00', price = 120, duration = 60, pro = 'p_bia', locks = true, phone = '5511912345678' } = {}) {
+  const b = writeBatch(db);
+  const end = String(Number(start.slice(0, 2)) + 1).padStart(2, '0') + start.slice(2);
+  b.set(doc(db, 'appointments', id), { clientId: null, clientName: 'Maria Silva', clientPhone: phone, clientBirthday: '', professionalId: pro, professionalName: 'Bia', serviceId: 's1', serviceName: 'Corte', date: '2030-01-10', start, end, duration, price, status: 'confirmado', origin: 'online', notes: '', createdAt: Date.now(), notify: true, reminders: {} });
+  if (locks) for (const m of ['00', '15', '30', '45']) { const time = start.slice(0, 3) + m; b.set(doc(db, 'publicSlots', `${pro}_2030-01-10_${time.replace(':', '')}`), { professionalId: pro, date: '2030-01-10', time, apptId: id, kind: 'appt' }); }
+  b.set(doc(db, `clientIndex/${phone}/bookings`, id), { apptId: id, date: '2030-01-10', start, end, duration, professionalId: pro, serviceName: 'Corte', professionalName: 'Bia', status: 'confirmado' });
+  return b.commit();
+}
+
+console.log('Público (página de agendamento)');
+await t('lê salão, serviços e profissionais', Promise.all([getDoc(doc(pub, 'settings/salon')), getDocs(collection(pub, 'services')), getDocs(collection(pub, 'professionals'))]).then((r) => r));
+await t('NÃO lê clientes', assertFails(getDocs(collection(pub, 'clients'))));
+await t('NÃO lê agendamentos', assertFails(getDoc(doc(pub, 'appointments/a_bia'))));
+await t('NÃO lê staffPrivate (telefone/comissão)', assertFails(getDoc(doc(pub, 'staffPrivate/p_bia'))));
+await t('NÃO lê financeiro', assertFails(getDocs(collection(pub, 'finance'))));
+await t('agenda online com travas', assertSucceeds(booking(pub, 'on1')));
+await t('NÃO agenda horário já ocupado (mesma trava)', assertFails(booking(pub, 'on2')));
+await t('NÃO agenda com preço adulterado', assertFails(booking(pub, 'on3', { start: '16:00', price: 1 })));
+await t('NÃO agenda sem travas', assertFails(booking(pub, 'on4', { start: '17:00', locks: false })));
+await t('NÃO agenda com profissional que não faz o serviço', assertFails(booking(pub, 'on5', { start: '18:00', pro: 'p_ana' })));
+await t('lê "meus horários" pelo telefone', assertSucceeds(getDocs(collection(pub, 'clientIndex/5511912345678/bookings'))));
+await t('NÃO muda outros campos do agendamento', assertFails(updateDoc(doc(pub, 'appointments/on1'), { price: 0 })));
+await t('cancela o próprio horário e libera travas', assertSucceeds((async () => {
+  const b = writeBatch(pub);
+  b.update(doc(pub, 'appointments/on1'), { status: 'cancelado', cancelledAt: Date.now(), cancelledBy: 'cliente' });
+  b.update(doc(pub, 'clientIndex/5511912345678/bookings/on1'), { status: 'cancelado' });
+  for (const m of ['00', '15', '30', '45']) b.delete(doc(pub, 'publicSlots', `p_bia_2030-01-10_14${m}`));
+  await b.commit();
+})()));
+await t('horário liberado pode ser reservado de novo', assertSucceeds(booking(pub, 'on6')));
+await t('NÃO apaga trava de horário ativo', assertFails(deleteDoc(doc(pub, 'publicSlots/p_bia_2030-01-10_1400'))));
+await t('NÃO cria mensagens de WhatsApp', assertFails(setDoc(doc(pub, 'messages/m1'), { status: 'fila', to: '55', text: 'x' })));
+
+console.log('Primeiro acesso');
+await t('estranho NÃO vira admin com dono já existente?', (async () => {
+  await env.withSecurityRulesDisabled(async (c) => setDoc(doc(c.firestore(), 'settings/owner'), { uid: 'u_admin' }));
+  const b = writeBatch(stranger); b.set(doc(stranger, 'users/u_x'), { role: 'admin', active: true }); await assertFails(b.commit());
+})());
+await t('usuário desativado NÃO lê nada', assertFails(getDocs(collection(off, 'appointments'))));
+
+console.log('Profissional (Ana)');
+await t('vê a própria agenda', assertSucceeds(getDocs(query(collection(ana, 'appointments'), where('professionalId', '==', 'p_ana')))));
+await t('NÃO vê a agenda de todas', assertFails(getDocs(query(collection(ana, 'appointments'), where('date', '>=', today)))));
+await t('NÃO abre agendamento de outra', assertFails(getDoc(doc(ana, 'appointments/a_bia'))));
+await t('vê a própria comissão', assertSucceeds(getDoc(doc(ana, 'staffPrivate/p_ana'))));
+await t('NÃO vê comissão das outras', assertFails(getDoc(doc(ana, 'staffPrivate/p_bia'))));
+await t('NÃO vê financeiro', assertFails(getDocs(collection(ana, 'finance'))));
+await t('cria agendamento para si', assertSucceeds(setDoc(doc(ana, 'appointments/x1'), { professionalId: 'p_ana', date: today, start: '15:00', status: 'agendado' })));
+await t('NÃO cria agendamento para outra', assertFails(setDoc(doc(ana, 'appointments/x2'), { professionalId: 'p_bia', date: today, start: '15:00' })));
+await t('NÃO se dá permissões', assertFails(updateDoc(doc(ana, 'users/u_ana'), { perms: { finance: true } })));
+await t('NÃO altera preços', assertFails(updateDoc(doc(ana, 'services/s1'), { price: 1 })));
+await t('lança folga na própria agenda', assertSucceeds(updateDoc(doc(ana, 'professionals/p_ana'), { 'dateHours.2030-01-01': { on: false } })));
+await t('NÃO muda o nome/horário de outra', assertFails(updateDoc(doc(ana, 'professionals/p_bia'), { 'dateHours.2030-01-01': { on: false } })));
+
+console.log('Recepção');
+await t('vê agenda de todas', assertSucceeds(getDocs(query(collection(rec, 'appointments'), where('date', '>=', today)))));
+await t('vê só pendências do financeiro (filtrando)', assertSucceeds(getDocs(query(collection(rec, 'finance'), where('apptId', '==', 'a_bia'), where('status', '==', 'pendente')))));
+await t('NÃO vê financeiro completo', assertFails(getDocs(collection(rec, 'finance'))));
+await t('lança receita de atendimento', assertSucceeds(setDoc(doc(rec, 'finance/fr1'), { type: 'in', amount: 50, status: 'pago', date: today })));
+await t('NÃO lança despesa', assertFails(setDoc(doc(rec, 'finance/fr2'), { type: 'out', amount: 50, status: 'pago', date: today })));
+await t('coloca mensagem na fila', assertSucceeds(setDoc(doc(rec, 'messages/mr1'), { status: 'fila', to: '5511', text: 'oi' })));
+await t('NÃO marca mensagem como enviada', assertFails(updateDoc(doc(rec, 'messages/mr1'), { status: 'enviado' })));
+await t('NÃO lê usuários', assertFails(getDocs(collection(rec, 'users'))));
+await t('NÃO cria usuário', assertFails(setDoc(doc(rec, 'users/u_new'), { role: 'admin', active: true })));
+
+console.log('Administradora');
+await t('lê tudo (financeiro, usuários)', assertSucceeds(Promise.all([getDocs(collection(admin, 'finance')), getDocs(collection(admin, 'users'))])));
+await t('cria login de funcionária', assertSucceeds(setDoc(doc(admin, 'users/u_new2'), { role: 'profissional', active: true, perms: {} })));
+await t('altera configurações', assertSucceeds(setDoc(doc(admin, 'settings/salon'), { name: 'July Zanin' }, { merge: true })));
+await t('NÃO escreve status do WhatsApp (só o robô)', assertFails(setDoc(doc(admin, 'settings/waStatus'), { state: 'open' })));
+await t('envia comando ao robô', assertSucceeds(setDoc(doc(admin, 'waCommands/c1'), { cmd: 'connect', status: 'pendente' })));
+
+// ===================== Versão 2 =====================
+console.log('V2: sinal via Pix');
+await env.withSecurityRulesDisabled(async (c) => {
+  const db = c.firestore();
+  await setDoc(doc(db, 'services/s4'), { name: 'Mechas', price: 450, duration: 60, professionalIds: ['p_bia'], active: true, online: true });
+  await setDoc(doc(db, 'services/s5'), { name: 'Mechas isentas', price: 450, duration: 60, professionalIds: ['p_bia'], active: true, online: true, depositExempt: true });
+  await setDoc(doc(db, 'settings/salon'), { deposit: { mode: 'manual', type: 'percent', value: 30, minPrice: 150, holdMinutes: 30, pixKey: '11999998888' } }, { merge: true });
+});
+function depBooking(db, id, { start = '08:00', svc = 's4', status = 'aguardando_sinal', deposit, phone = '5511912340000', idxStatus } = {}) {
+  const b = writeBatch(db);
+  const end = String(Number(start.slice(0, 2)) + 1).padStart(2, '0') + start.slice(2);
+  const a = { clientId: null, clientName: 'Maria Sinal', clientPhone: phone, clientBirthday: '', professionalId: 'p_bia', professionalName: 'Bia', serviceId: svc, serviceName: 'Mechas', date: '2030-02-10', start, end, duration: 60, price: 450, status, origin: 'online', notes: '', createdAt: Date.now(), notify: true, reminders: {} };
+  if (deposit !== null) a.deposit = deposit || { amount: 135, status: 'pendente', mode: 'manual', expiresAt: Date.now() + 30 * 60000 };
+  b.set(doc(db, 'appointments', id), a);
+  for (const m of ['00', '15', '30', '45']) { const time = start.slice(0, 3) + m; b.set(doc(db, 'publicSlots', `p_bia_2030-02-10_${time.replace(':', '')}`), { professionalId: 'p_bia', date: '2030-02-10', time, apptId: id, kind: 'appt' }); }
+  b.set(doc(db, `clientIndex/${phone}/bookings`, id), { apptId: id, date: '2030-02-10', start, end, duration: 60, professionalId: 'p_bia', serviceName: 'Mechas', professionalName: 'Bia', status: idxStatus || status, depositAmount: 135, expiresAt: Date.now() + 30 * 60000, depositMode: 'manual' });
+  return b.commit();
+}
+await t('reserva com sinal correto', assertSucceeds(depBooking(pub, 'd1')));
+await t('NÃO pula o sinal (status confirmado)', assertFails(depBooking(pub, 'd2', { start: '09:00', status: 'confirmado', deposit: null })));
+await t('NÃO paga sinal menor', assertFails(depBooking(pub, 'd3', { start: '10:00', deposit: { amount: 1, status: 'pendente', mode: 'manual', expiresAt: Date.now() + 30 * 60000 } })));
+await t('NÃO se marca como pago', assertFails(depBooking(pub, 'd4', { start: '11:00', deposit: { amount: 135, status: 'pago', mode: 'manual', expiresAt: Date.now() + 30 * 60000 } })));
+await t('NÃO segura horário por dias', assertFails(depBooking(pub, 'd5', { start: '12:00', deposit: { amount: 135, status: 'pendente', mode: 'manual', expiresAt: Date.now() + 5 * 86400000 } })));
+await t('NÃO grava índice com status diferente', assertFails(depBooking(pub, 'd6', { start: '13:00', idxStatus: 'confirmado' })));
+await t('serviço isento agenda sem sinal', assertSucceeds(depBooking(pub, 'd7', { start: '14:00', svc: 's5', status: 'confirmado', deposit: null })));
+await t('cliente cancela reserva aguardando sinal', assertSucceeds((async () => {
+  const b = writeBatch(pub);
+  b.update(doc(pub, 'appointments/d1'), { status: 'cancelado', cancelledAt: Date.now(), cancelledBy: 'cliente' });
+  b.update(doc(pub, 'clientIndex/5511912340000/bookings/d1'), { status: 'cancelado' });
+  for (const m of ['00', '15', '30', '45']) b.delete(doc(pub, 'publicSlots', `p_bia_2030-02-10_08${m}`));
+  await b.commit();
+})()));
+await t('recepção confirma sinal e lança no financeiro', assertSucceeds((async () => {
+  const b = writeBatch(rec);
+  b.update(doc(rec, 'appointments/d7'), { status: 'confirmado', 'deposit.status': 'pago' });
+  b.set(doc(rec, 'finance/fs1'), { type: 'in', category: 'Sinal', amount: 135, status: 'pago', date: today });
+  await b.commit();
+})()));
+await env.withSecurityRulesDisabled(async (c) => { await setDoc(doc(c.firestore(), 'payments/d1'), { qr: '000201...', status: 'pending' }); });
+await t('cliente lê o Pix da própria reserva', assertSucceeds(getDoc(doc(pub, 'payments/d1'))));
+await t('NÃO lista os Pix de todas', assertFails(getDocs(collection(pub, 'payments'))));
+await t('NÃO aprova o próprio Pix', assertFails(setDoc(doc(pub, 'payments/d1'), { status: 'approved' }, { merge: true })));
+
+console.log('V2: lista de espera e ficha online');
+const wl = (o = {}) => ({ name: 'Paula Vieira', phone: '5511974441234', serviceId: 's1', serviceName: 'Corte', professionalId: 'any', professionalName: '', dateFrom: '2030-01-01', dateTo: '2030-01-10', period: 'tarde', notes: '', status: 'ativa', origin: 'online', createdAt: Date.now(), ...o });
+await t('entra na lista de espera', assertSucceeds(setDoc(doc(pub, 'waitlist/w1'), wl())));
+await t('NÃO entra com profissional que não faz o serviço', assertFails(setDoc(doc(pub, 'waitlist/w2'), wl({ professionalId: 'p_ana' }))));
+await t('NÃO entra já "agendada"', assertFails(setDoc(doc(pub, 'waitlist/w3'), wl({ status: 'agendada' }))));
+await t('NÃO lê a lista de espera', assertFails(getDoc(doc(pub, 'waitlist/w1'))));
+await t('profissional vê a lista de espera', assertSucceeds(getDocs(collection(ana, 'waitlist'))));
+const intake = (o = {}) => ({ name: 'Yasmin Ferraz', phone: '5511977774567', birthday: '1996-04-12', answers: { alergia: { v: 'nao' } }, consent: true, applied: false, createdAt: Date.now(), ...o });
+await t('envia ficha de anamnese', assertSucceeds(setDoc(doc(pub, 'intake/i1'), intake())));
+await t('NÃO envia ficha sem consentimento', assertFails(setDoc(doc(pub, 'intake/i2'), intake({ consent: false }))));
+await t('NÃO lê fichas de ninguém', assertFails(getDoc(doc(pub, 'intake/i1'))));
+await t('recepção lê e anexa a ficha', assertSucceeds(updateDoc(doc(rec, 'intake/i1'), { applied: true })));
+
+console.log('V2: fotos, avaliações e fechamentos');
+await t('recepção salva foto na ficha', assertSucceeds(setDoc(doc(rec, 'clients/c1/photos/ph1'), { kind: 'antes', thumb: 'data:' })));
+await t('público NÃO vê fotos', assertFails(getDoc(doc(pub, 'clients/c1/photos/ph1'))));
+await t('público NÃO vê foto completa', assertFails(getDoc(doc(pub, 'clients/c1/photoData/ph1'))));
+await env.withSecurityRulesDisabled(async (c) => {
+  await setDoc(doc(c.firestore(), 'reviews/r1'), { score: 2, professionalId: 'p_bia', date: today });
+  await setDoc(doc(c.firestore(), 'reviews/r2'), { score: 5, professionalId: 'p_ana', date: today });
+  await setDoc(doc(c.firestore(), 'closings/k1'), { professionalId: 'p_ana', net: 100 });
+  await setDoc(doc(c.firestore(), 'closings/k2'), { professionalId: 'p_bia', net: 100 });
+});
+await t('NÃO inventa avaliação', assertFails(setDoc(doc(rec, 'reviews/r9'), { score: 5 })));
+await t('recepção marca avaliação como tratada', assertSucceeds(updateDoc(doc(rec, 'reviews/r1'), { handled: true, handledAt: Date.now(), handledBy: 'u_rec' })));
+await t('NÃO altera a nota', assertFails(updateDoc(doc(rec, 'reviews/r1'), { score: 5 })));
+await t('profissional vê só as próprias avaliações', assertSucceeds(getDocs(query(collection(ana, 'reviews'), where('professionalId', '==', 'p_ana')))));
+await t('profissional NÃO vê avaliações das outras', assertFails(getDoc(doc(ana, 'reviews/r1'))));
+await t('profissional vê o próprio fechamento', assertSucceeds(getDoc(doc(ana, 'closings/k1'))));
+await t('profissional NÃO vê fechamento das outras', assertFails(getDoc(doc(ana, 'closings/k2'))));
+await t('recepção NÃO cria fechamento', assertFails(setDoc(doc(rec, 'closings/k3'), { net: 1 })));
+await t('admin cria fechamento', assertSucceeds(setDoc(doc(admin, 'closings/k4'), { professionalId: 'p_ana', net: 1 })));
+
+console.log(`\n${pass} ok, ${fail} falha(s)`);
+await env.cleanup();
+process.exit(fail ? 1 : 0);

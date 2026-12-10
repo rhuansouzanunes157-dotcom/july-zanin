@@ -1,0 +1,195 @@
+// Dados de exemplo para o modo demonstração
+import { DEFAULT_SALON, DEFAULT_HOURS, ROLES } from './defaults.js';
+import { today, addDays, toMin, toHHMM, dow, phoneKey, round2 } from './util.js';
+import { hoursFor, lockCreateOps, roundDuration } from './schedule.js';
+
+export const DEMO_ACCOUNTS = [
+  { email: 'july@demo.com', pass: 'demo', uid: 'u_july', label: 'July (administradora)' },
+  { email: 'recepcao@demo.com', pass: 'demo', uid: 'u_recep', label: 'Recepção' },
+  { email: 'ana@demo.com', pass: 'demo', uid: 'u_ana', label: 'Ana (profissional)' },
+];
+
+function rng(seed) { let s = seed; return () => { s = (s * 1664525 + 1013904223) % 4294967296; return s / 4294967296; }; }
+
+export function seedDemo(db, auth) {
+  const r = rng(42);
+  const pick = (a) => a[Math.floor(r() * a.length)];
+  const ops = [];
+  const put = (path, id, data) => ops.push({ op: 'set', path, id, data });
+  const t = today();
+
+  put('settings', 'salon', {
+    ...DEFAULT_SALON, phone: '5511987654321', address: 'Rua das Flores, 123 — Centro', instagram: '@julyzanin', googleReviewUrl: 'https://g.page/r/july-zanin-demo/review',
+    deposit: { ...DEFAULT_SALON.deposit, mode: 'manual', type: 'percent', value: 30, minPrice: 150, holdMinutes: 30, pixKey: '11987654321', pixName: 'July Zanin Beauty', pixCity: 'Sao Paulo' },
+    wa: { ...DEFAULT_SALON.wa, enabled: true, afterVisit: true, survey: true, returnReminder: true, birthday: true },
+  });
+  put('settings', 'owner', { uid: 'u_july' });
+  put('settings', 'waStatus', { state: 'open', number: '5511987654321', profileName: 'July Zanin Beauty', updatedAt: Date.now(), workerSeen: Date.now(), demo: true });
+
+  const pros = [
+    { id: 'p_july', name: 'July Zanin', title: 'Cabeleireira e colorista', color: '#E07A9B', commission: 0, phone: '11987654321' },
+    { id: 'p_ana', name: 'Ana Souza', title: 'Manicure e pedicure', color: '#9B7AE0', commission: 50, phone: '11981112222' },
+    { id: 'p_bia', name: 'Bia Lima', title: 'Cabeleireira', color: '#5FA8D3', commission: 40, phone: '11983334444' },
+    { id: 'p_carla', name: 'Carla Mendes', title: 'Sobrancelhas, cílios e make', color: '#4DB6AC', commission: 45, phone: '11985556666' },
+  ];
+  pros.forEach((p, i) => {
+    put('professionals', p.id, { name: p.name, title: p.title, color: p.color, active: true, bookable: true, order: i, hours: DEFAULT_HOURS, dateHours: {}, userUid: p.id === 'p_july' ? 'u_july' : p.id === 'p_ana' ? 'u_ana' : null });
+    put('staffPrivate', p.id, { phone: p.phone, commission: p.commission, productCommission: p.commission ? 10 : 0, serviceCommissions: {}, notes: '' });
+  });
+
+  put('users', 'u_july', { name: 'July Zanin', email: 'july@demo.com', role: 'admin', professionalId: 'p_july', active: true, perms: ROLES.admin.perms });
+  put('users', 'u_recep', { name: 'Recepção', email: 'recepcao@demo.com', role: 'recepcao', professionalId: null, active: true, perms: ROLES.recepcao.perms });
+  put('users', 'u_ana', { name: 'Ana Souza', email: 'ana@demo.com', role: 'profissional', professionalId: 'p_ana', active: true, perms: ROLES.profissional.perms });
+
+  const services = [
+    ['s1', 'Corte feminino', 'Cabelo', 120, 60, ['p_july', 'p_bia']],
+    ['s2', 'Escova modeladora', 'Cabelo', 70, 45, ['p_july', 'p_bia']],
+    ['s3', 'Coloração (raiz)', 'Coloração', 180, 90, ['p_july']],
+    ['s4', 'Mechas / luzes', 'Coloração', 450, 180, ['p_july'], true],
+    ['s5', 'Hidratação profunda', 'Tratamentos', 110, 45, ['p_july', 'p_bia']],
+    ['s6', 'Progressiva', 'Tratamentos', 380, 150, ['p_bia'], true],
+    ['s7', 'Manicure', 'Unhas', 40, 45, ['p_ana']],
+    ['s8', 'Pedicure', 'Unhas', 50, 45, ['p_ana']],
+    ['s9', 'Pé e mão', 'Unhas', 85, 90, ['p_ana']],
+    ['s10', 'Alongamento em gel', 'Unhas', 180, 120, ['p_ana']],
+    ['s11', 'Design de sobrancelha', 'Sobrancelhas e cílios', 55, 30, ['p_carla']],
+    ['s12', 'Sobrancelha com henna', 'Sobrancelhas e cílios', 75, 45, ['p_carla']],
+    ['s13', 'Lash lifting', 'Sobrancelhas e cílios', 150, 60, ['p_carla']],
+    ['s14', 'Maquiagem social', 'Maquiagem', 200, 60, ['p_carla']],
+    ['s15', 'Penteado', 'Cabelo', 180, 60, ['p_july', 'p_bia']],
+  ];
+  const RETURN = { s1: 45, s3: 30, s5: 30, s7: 15, s8: 20, s9: 20, s10: 21, s11: 20, s12: 25, s13: 45, s6: 120 };
+  services.forEach(([id, name, category, price, duration, professionalIds, priceFrom], i) => {
+    put('services', id, { name, category, price, duration, professionalIds, priceFrom: !!priceFrom, active: true, online: true, order: i, description: '', returnDays: RETURN[id] || 0, products: id === 's3' ? [{ productId: 'pr1', qty: 1 }] : id === 's5' ? [{ productId: 'pr3', qty: 1 }] : [] });
+  });
+
+  const products = [
+    ['pr1', 'Tintura 60g (tubo)', 'Profissional', 'un', 18, 6, 22, 0],
+    ['pr2', 'Shampoo pós-química 1L', 'Profissional', 'un', 4, 2, 65, 0],
+    ['pr3', 'Máscara hidratação (dose)', 'Profissional', 'dose', 25, 10, 8, 0],
+    ['pr4', 'Esmalte (unidade)', 'Variados', 'un', 42, 15, 6, 0],
+    ['pr5', 'Óleo reparador 60ml (revenda)', 'Revenda', 'un', 3, 4, 38, 89],
+    ['pr6', 'Henna sobrancelha', 'Profissional', 'un', 2, 2, 45, 0],
+  ];
+  products.forEach(([id, name, brand, unit, stock, minStock, cost, price]) => put('products', id, { name, brand, unit, stock, minStock, cost, price, controls: true, active: true, forSale: price > 0 }));
+
+  const names = ['Mariana Alves', 'Fernanda Costa', 'Juliana Ribeiro', 'Camila Rocha', 'Patrícia Gomes', 'Larissa Martins', 'Beatriz Santos', 'Amanda Oliveira', 'Gabriela Pereira', 'Renata Carvalho', 'Letícia Araújo', 'Vanessa Dias', 'Aline Barbosa', 'Tatiane Moreira', 'Priscila Teixeira', 'Daniela Cardoso', 'Natália Freitas', 'Carolina Lopes', 'Isabela Nunes', 'Bruna Correia', 'Rafaela Mendes', 'Luana Castro', 'Sabrina Pinto', 'Débora Fernandes', 'Helena Duarte'];
+  const clients = names.map((name, i) => {
+    const phone = phoneKey(`119${String(70000000 + i * 137731).slice(0, 8)}`);
+    const bm = String(1 + Math.floor(r() * 12)).padStart(2, '0');
+    const bd = String(1 + Math.floor(r() * 28)).padStart(2, '0');
+    const birthday = i === 3 ? `199${i % 10}-${t.slice(5, 10)}` : i === 7 ? `1988-${addDays(t, 3).slice(5, 10)}` : `19${80 + (i % 20)}-${bm}-${bd}`;
+    const c = { id: 'c' + (i + 1), name, phone, birthday, email: '', notes: '', tags: i % 6 === 0 ? ['VIP'] : [], createdAt: Date.now() - (90 - i) * 86400000, source: i % 3 ? 'online' : 'painel' };
+    if (i % 3 !== 1) {
+      const no = { v: 'nao' };
+      c.anamnesis = { answers: { alergia: i === 2 ? { v: 'sim', d: 'Amônia — usar coloração sem amônia' } : no, gestante: i === 9 ? { v: 'sim', d: '5 meses' } : no, quimica: i % 4 === 0 ? { v: 'sim', d: 'Progressiva há 3 meses' } : no, couro: no, medic: no, unhas: no, cirurgia: no }, updatedAt: Date.now() - (40 - i) * 86400000, source: i % 2 ? 'online' : 'painel', signedName: name };
+    }
+    if (i < 6) c.prefs = [{ drink: 'Café sem açúcar', chat: 'Adora conversar', formula: '7.1 + 8.0 (1:1), ox 20 vol, 35 min' }, { drink: 'Água com gás', chat: 'Prefere silêncio, gosta de ler' }, { drink: 'Chá de camomila', hair: 'Cacheado 3B, comprimento médio', nails: 'Amendoada, nude' }, { chat: 'Tímida no começo', music: 'MPB baixinho' }, { drink: 'Cappuccino', nails: 'Quadrada curta, vermelho' }, { brows: 'Henna castanho médio' }][i];
+    put('clients', c.id, { ...c, id: undefined });
+    return c;
+  });
+
+  // agendamentos: 60 dias para trás até 14 para frente
+  const proMap = Object.fromEntries(pros.map((p) => [p.id, p]));
+  const svcByPro = {};
+  services.forEach(([id, name, , price, duration, pids]) => pids.forEach((p) => (svcByPro[p] ||= []).push({ id, name, price, duration })));
+  const salonDoc = ops.find((o) => o.id === 'salon').data;
+  let n = 0;
+  const finance = []; const reviews = [];
+  for (let d = -60; d <= 14; d++) {
+    const date = addDays(t, d);
+    for (const p of pros) {
+      const proDoc = { active: true, hours: DEFAULT_HOURS, dateHours: {} };
+      const h = hoursFor(proDoc, date, salonDoc);
+      if (!h.on) continue;
+      let cur = toMin(h.start);
+      const end = toMin(h.end);
+      const density = d < 0 ? 0.62 : d < 3 ? 0.55 : 0.28;
+      while (cur < end - 30) {
+        const s = pick(svcByPro[p.id]);
+        const dur = roundDuration(s.duration);
+        if (h.breaks?.some(([a, b]) => cur < toMin(b) && cur + dur > toMin(a))) { cur = toMin(h.breaks[0][1]); continue; }
+        if (cur + dur > end) break;
+        if (r() < density) {
+          const c = pick(clients);
+          const id = 'a' + (++n);
+          let status = 'agendado';
+          if (d < 0) status = r() < 0.06 ? 'faltou' : r() < 0.05 ? 'cancelado' : 'concluido';
+          else if (d === 0) status = cur + dur < nowMinSafe() ? 'concluido' : r() < 0.5 ? 'confirmado' : 'agendado';
+          else status = r() < 0.4 ? 'confirmado' : 'agendado';
+          const price = s.price;
+          const commissionPct = p.commission;
+          const a = {
+            clientId: c.id, clientName: c.name, clientPhone: c.phone, professionalId: p.id, professionalName: p.name,
+            serviceId: s.id, serviceName: s.name, date, start: toHHMM(cur), end: toHHMM(cur + dur), duration: dur, price,
+            status, origin: r() < 0.45 ? 'online' : 'painel', notes: '', createdAt: Date.now() - (30 - d) * 86400000,
+          };
+          if (status === 'concluido') {
+            const method = pick(['pix', 'pix', 'credito', 'debito', 'dinheiro']);
+            const pending = r() < 0.05;
+            a.checkout = { total: price, discount: 0, method, paidStatus: pending ? 'pendente' : 'pago', at: Date.now() };
+            a.commissionPct = commissionPct; a.commissionValue = round2(price * commissionPct / 100);
+            finance.push({ type: 'in', category: 'Atendimento', description: `${s.name} — ${c.name}`, amount: price, date, method, status: pending ? 'pendente' : 'pago', apptId: id, clientId: c.id, clientName: c.name, professionalId: p.id, createdAt: Date.now() });
+            a.completedAt = Date.now() + d * 86400000;
+            if (d >= -50 && r() < 0.38) {
+              const score = pick([5, 5, 5, 5, 5, 4, 4, 4, 3]);
+              const comment = score === 5 && r() < 0.4 ? pick(['Amei o resultado! 😍', 'Atendimento impecável, como sempre.', 'Melhor salão da cidade 💕', 'Saí me sentindo outra pessoa!']) : score <= 3 && r() < 0.7 ? pick(['Atrasou um pouco para começar.', 'Gostei, mas achei o corte curto demais.']) : '';
+              reviews.push({ id, score, apptId: id, clientId: c.id, clientName: c.name, clientPhone: c.phone, professionalId: p.id, professionalName: p.name, serviceId: s.id, serviceName: s.name, date, createdAt: Date.now() + (d + 0.2) * 86400000, handled: score <= 3 && d < -7, ...(comment ? { comment } : {}) });
+              a.reminders = { after: Date.now() + d * 86400000, survey: Date.now() + d * 86400000 };
+            }
+          }
+          put('appointments', id, a);
+          if (!['cancelado', 'faltou'].includes(status) && d >= 0) ops.push(...lockCreateOps({ ...a, id }, { overwrite: true }));
+          if (d >= 0 && !['cancelado'].includes(status)) put(`clientIndex/${c.phone}/bookings`, id, { apptId: id, date, start: a.start, end: a.end, duration: dur, professionalId: p.id, serviceName: s.name, professionalName: p.name, status });
+        }
+        cur += dur + (r() < 0.3 ? 30 : 0);
+      }
+    }
+  }
+  reviews.forEach((x) => { const { id, ...rest } = x; put('reviews', id, rest); });
+  // avaliação baixa recente (gera alerta no início)
+  put('reviews', 'rv_low', { score: 2, apptId: null, clientId: 'c11', clientName: clients[10].name, clientPhone: clients[10].phone, professionalId: 'p_bia', professionalName: 'Bia Lima', serviceId: 's2', serviceName: 'Escova modeladora', date: addDays(t, -2), createdAt: Date.now() - 2 * 86400000, comment: 'Esperei 25 minutos para ser atendida.' });
+
+  // reserva online aguardando o sinal via Pix
+  const hd = (() => { for (let i = 1; i < 8; i++) { const x = addDays(t, i); if (hoursFor({ active: true, hours: DEFAULT_HOURS, dateHours: {} }, x, salonDoc).on) return x; } return addDays(t, 1); })();
+  const hold = { clientId: 'c6', clientName: clients[5].name, clientPhone: clients[5].phone, professionalId: 'p_july', professionalName: 'July Zanin', serviceId: 's4', serviceName: 'Mechas / luzes', date: hd, start: '18:00', end: '21:00', duration: 180, price: 450, status: 'aguardando_sinal', origin: 'online', notes: '', createdAt: Date.now() - 5 * 60000, notify: true, reminders: { depReq: Date.now() - 4 * 60000 }, deposit: { amount: 135, status: 'pendente', mode: 'manual', expiresAt: Date.now() + 25 * 60000 } };
+  put('appointments', 'a_hold', hold);
+  ops.push(...lockCreateOps({ ...hold, id: 'a_hold' }, { overwrite: true }));
+  put(`clientIndex/${hold.clientPhone}/bookings`, 'a_hold', { apptId: 'a_hold', date: hd, start: '18:00', end: '21:00', duration: 180, professionalId: 'p_july', serviceName: hold.serviceName, professionalName: 'July Zanin', status: 'aguardando_sinal', depositAmount: 135, expiresAt: hold.deposit.expiresAt, depositMode: 'manual' });
+
+  // lista de espera
+  put('waitlist', 'w1', { name: 'Paula Vieira', phone: '5511974441234', serviceId: 's13', serviceName: 'Lash lifting', professionalId: 'p_carla', professionalName: 'Carla Mendes', dateFrom: t, dateTo: addDays(t, 10), period: 'tarde', notes: 'Só consigo depois das 14h', status: 'ativa', origin: 'online', createdAt: Date.now() - 2 * 86400000 });
+  put('waitlist', 'w2', { name: 'Marina Prado', phone: '5511975552345', serviceId: 's4', serviceName: 'Mechas / luzes', professionalId: 'p_july', professionalName: 'July Zanin', dateFrom: t, dateTo: addDays(t, 5), period: 'manha', notes: '', status: 'ativa', origin: 'online', createdAt: Date.now() - 86400000 });
+  put('waitlist', 'w3', { name: 'Clara Nogueira', phone: '5511976663456', serviceId: 's9', serviceName: 'Pé e mão', professionalId: 'any', professionalName: '', dateFrom: addDays(t, 1), dateTo: addDays(t, 7), period: 'qualquer', notes: 'Sábado de preferência', status: 'ativa', origin: 'painel', createdAt: Date.now() - 3 * 3600000 });
+
+  // ficha de anamnese enviada online por uma cliente nova (o painel anexa sozinho)
+  put('intake', 'in1', { name: 'Yasmin Ferraz', phone: '5511977774567', birthday: '1996-04-12', answers: { alergia: { v: 'sim', d: 'Esmalte com formol' }, gestante: { v: 'nao' }, quimica: { v: 'nao' }, couro: { v: 'nao' }, medic: { v: 'nao' }, unhas: { v: 'sim', d: 'Unha do pé encravada' }, cirurgia: { v: 'nao' } }, consent: true, applied: false, createdAt: Date.now() - 3600000 });
+
+  // vale da Ana neste mês
+  const vd = t.slice(0, 8) + '05' <= t ? t.slice(0, 8) + '05' : t;
+  put('payouts', 'v1', { kind: 'vale', professionalId: 'p_ana', amount: 200, date: vd, note: 'Adiantamento quinzenal', method: 'pix', paidAt: Date.now() - 5 * 86400000, closingId: null });
+  finance.push({ type: 'out', category: 'Comissões', description: 'Vale — Ana Souza (Adiantamento quinzenal)', amount: 200, date: vd, method: 'pix', status: 'pago', payoutId: 'v1', professionalId: 'p_ana', createdAt: Date.now() });
+
+  // um bloqueio de exemplo
+  put('blocks', 'b1', { professionalId: 'p_bia', date: addDays(t, 2), start: '14:00', end: '16:00', reason: 'Consulta médica' });
+  ops.push(...lockCreateOps({ id: 'b1', professionalId: 'p_bia', date: addDays(t, 2), start: '14:00', duration: 120 }, { overwrite: true, kind: 'block' }));
+
+  // despesas
+  const months = [addDays(t, -60), addDays(t, -30), t].map((x) => x.slice(0, 8));
+  months.forEach((m, i) => {
+    finance.push({ type: 'out', category: 'Aluguel', description: 'Aluguel do espaço', amount: 2800, date: m + '05', method: 'pix', status: 'pago', createdAt: Date.now() });
+    finance.push({ type: 'out', category: 'Produtos', description: 'Compra de produtos — distribuidora', amount: 940 + i * 120, date: m + '10', method: 'credito', status: 'pago', createdAt: Date.now() });
+    finance.push({ type: 'out', category: 'Contas (água/luz/internet)', description: 'Energia + internet', amount: 610, date: m + '15', method: 'pix', status: i === 2 ? 'pendente' : 'pago', createdAt: Date.now() });
+  });
+  finance.forEach((f, i) => put('finance', 'f' + (i + 1), f));
+
+  put('packages', 'pk1', { clientId: 'c2', clientName: 'Fernanda Costa', clientPhone: clients[1].phone, serviceId: 's5', serviceName: 'Hidratação profunda', sessions: 4, price: 380, paidStatus: 'pago', validUntil: addDays(t, 90), createdAt: Date.now() - 10 * 86400000, notes: '' });
+
+  put('messages', 'm1', { to: clients[0].phone, name: clients[0].name, text: 'Olá, Mariana! 💕 Seu horário no July Zanin está agendado...', kind: 'confirm', status: 'enviado', createdAt: Date.now() - 3600000, sentAt: Date.now() - 3590000 });
+  put('messages', 'm2', { to: clients[4].phone, name: clients[4].name, text: 'Oi, Patrícia! Passando para lembrar do seu horário amanhã...', kind: 'reminder24', status: 'enviado', createdAt: Date.now() - 7200000, sentAt: Date.now() - 7190000 });
+
+  db.store.apply(ops);
+  auth._seed(DEMO_ACCOUNTS);
+}
+function nowMinSafe() { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); }
+export { dow };

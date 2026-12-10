@@ -1,0 +1,279 @@
+rules_version = '2';
+
+// =====================================================================
+//  Regras de segurança — Painel do salão + agendamento online
+//  Publique no Console do Firebase → Firestore → Regras (substitui tudo).
+//  O robô do WhatsApp usa conta de serviço (Admin SDK) e não passa por aqui.
+// =====================================================================
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------- funções ----------------
+    function signedIn() { return request.auth != null; }
+    function userDoc() { return get(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function isUser() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userDoc().data.get('active', false) == true;
+    }
+    function me() { return userDoc().data; }
+    function isAdmin() { return isUser() && me().role == 'admin'; }
+    function can(p) { return isUser() && (me().role == 'admin' || me().get('perms', {}).get(p, false) == true); }
+    function myPro() { return me().get('professionalId', null); }
+    function data() { return request.resource.data; }
+    function onlyKeys(list) { return request.resource.data.keys().hasOnly(list); }
+    function changedOnly(list) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(list); }
+    function path(col, id) { return /databases/$(database)/documents/$(col)/$(id); }
+    function ownerPath() { return /databases/$(database)/documents/settings/owner; }
+    function bootstrapping() {
+      return signedIn() && !exists(ownerPath()) && getAfter(ownerPath()).data.uid == request.auth.uid;
+    }
+    function lockIdOf(proId, date, hhmm) { return proId + '_' + date + '_' + hhmm.replace(':', ''); }
+    function isDate(v) { return v is string && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'); }
+    function isPhone(v) { return v is string && v.matches('^55[0-9]{10,11}$'); }
+    function isName(v) { return v is string && v.size() >= 3 && v.size() <= 80; }
+
+    // ----- sinal via Pix (agendamento online) -----
+    function svcOf(id) { return get(path('services', id)).data; }
+    function depCfg() { return get(path('settings', 'salon')).data.get('deposit', {}); }
+    function depRequired(s) {
+      return depCfg().get('mode', 'off') in ['manual', 'mercadopago']
+        && depCfg().get('value', 0) > 0
+        && s.get('depositExempt', false) != true
+        && s.price > 0
+        && s.price >= depCfg().get('minPrice', 0)
+        && (depCfg().get('mode', 'off') != 'manual' || depCfg().get('pixKey', '') != '');
+    }
+    function depositOk(d, s) {
+      return d.keys().hasOnly(['amount', 'status', 'mode', 'expiresAt'])
+        && d.status == 'pendente'
+        && d.mode == depCfg().get('mode', 'off')
+        && d.amount is number && d.amount > 0 && d.amount <= s.price
+        && ((depCfg().get('type', 'percent') == 'fixed' && (d.amount >= depCfg().get('value', 0) - 0.01 || d.amount >= s.price - 0.01))
+            || (depCfg().get('type', 'percent') == 'percent' && d.amount >= s.price * depCfg().get('value', 0) / 100 - 0.011))
+        && d.expiresAt is int
+        && d.expiresAt > request.time.toMillis()
+        && d.expiresAt <= request.time.toMillis() + 1441 * 60000;
+    }
+
+    // ---------------- configurações ----------------
+    match /settings/salon {
+      allow read: if true;
+      allow create: if can('settings') || bootstrapping();
+      allow update: if can('settings');
+      allow delete: if false;
+    }
+    match /settings/owner {
+      allow read: if signedIn();
+      allow create: if signedIn() && !exists(ownerPath()) && data().uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+    match /settings/waStatus {
+      allow read: if can('whatsapp') || can('settings');
+      allow write: if false; // só o robô (Admin SDK)
+    }
+
+    // ---------------- usuários e equipe ----------------
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || can('team'));
+      allow create: if isAdmin()
+        || (can('team') && data().role != 'admin' && uid != request.auth.uid)
+        || (uid == request.auth.uid && data().role == 'admin' && bootstrapping());
+      allow update: if isAdmin()
+        || (can('team') && uid != request.auth.uid && resource.data.role != 'admin' && data().role != 'admin');
+      allow delete: if isAdmin();
+    }
+    match /professionals/{id} {
+      allow read: if true;
+      allow create, delete: if can('team') || (bootstrapping());
+      allow update: if can('team')
+        || (can('agendaEdit') && (can('agendaAll') || id == myPro()) && changedOnly(['dateHours']));
+    }
+    match /staffPrivate/{id} {
+      allow read: if can('team') || can('checkout') || can('finance') || (isUser() && myPro() == id);
+      allow write: if can('team') || bootstrapping();
+    }
+
+    // ---------------- catálogo ----------------
+    match /services/{id} {
+      allow read: if true;
+      allow create, delete: if can('catalog');
+      allow update: if can('catalog') || (can('team') && changedOnly(['professionalIds']));
+    }
+    match /products/{id} {
+      allow read: if isUser();
+      allow create, delete: if can('stock');
+      allow update: if can('stock') || (can('checkout') && changedOnly(['stock']));
+    }
+
+    // ---------------- clientes e pacotes ----------------
+    match /clients/{id} {
+      allow read, create, update: if can('clients');
+      allow delete: if isAdmin();
+      // fotos antes/depois: miniatura + foto completa em documentos separados
+      match /photos/{pid} { allow read, write: if can('clients'); }
+      match /photoData/{pid} { allow read, write: if can('clients'); }
+    }
+
+    // Ficha de anamnese enviada pela cliente no link público (só cria; ninguém de fora lê)
+    match /intake/{id} {
+      allow read, update: if can('clients');
+      allow delete: if isAdmin();
+      allow create: if !isUser()
+        && onlyKeys(['name', 'phone', 'birthday', 'answers', 'consent', 'applied', 'createdAt'])
+        && isName(data().name) && isPhone(data().phone)
+        && data().birthday is string && data().birthday.size() <= 10
+        && data().answers is map && data().answers.size() <= 40
+        && data().consent == true && data().applied == false
+        && data().createdAt is int;
+    }
+
+    // Lista de espera (cliente entra pela página pública; equipe gerencia)
+    match /waitlist/{id} {
+      allow read, update: if can('agendaEdit');
+      allow create: if can('agendaEdit');
+      allow delete: if isAdmin();
+      allow create: if !isUser()
+        && onlyKeys(['name', 'phone', 'serviceId', 'serviceName', 'professionalId', 'professionalName', 'dateFrom', 'dateTo', 'period', 'notes', 'status', 'origin', 'createdAt'])
+        && data().status == 'ativa' && data().origin == 'online'
+        && isName(data().name) && isPhone(data().phone)
+        && exists(path('services', data().serviceId))
+        && (data().professionalId == 'any' || data().professionalId in svcOf(data().serviceId).professionalIds)
+        && isDate(data().dateFrom) && isDate(data().dateTo) && data().dateTo >= data().dateFrom
+        && data().period in ['qualquer', 'manha', 'tarde', 'noite']
+        && data().notes is string && data().notes.size() <= 300
+        && data().createdAt is int;
+    }
+
+    // Avaliações (pesquisa de satisfação) — criadas pelo robô
+    match /reviews/{id} {
+      allow read: if can('reports') || (can('clients') && can('agendaAll')) || (isUser() && resource.data.professionalId == myPro());
+      allow update: if (can('reports') || can('clients')) && changedOnly(['handled', 'handledAt', 'handledBy']);
+      allow create: if false;
+      allow delete: if isAdmin();
+    }
+
+    // Pix do Mercado Pago gerado pelo robô: a cliente lê só o da própria reserva (ID secreto)
+    match /payments/{apptId} {
+      allow get: if true;
+      allow list, write: if false;
+    }
+    match /packages/{id} {
+      allow read, create, update: if can('clients');
+      allow delete: if isAdmin();
+    }
+
+    // ---------------- agenda ----------------
+    match /appointments/{id} {
+      allow read: if can('agendaAll') || can('reports')
+        || (isUser() && resource.data.professionalId == myPro());
+
+      // equipe
+      allow create: if can('agendaEdit') && (can('agendaAll') || data().professionalId == myPro());
+      allow update: if (can('agendaEdit') && (can('agendaAll') || (resource.data.professionalId == myPro() && data().professionalId == myPro())))
+        || can('checkout') || can('team') || can('finance');
+      allow delete: if isAdmin();
+
+      // cliente pela página pública: só cria agendamento online válido, com trava de horário no mesmo lote
+      allow create: if !isUser()
+        && onlyKeys(['clientId', 'clientName', 'clientPhone', 'clientBirthday', 'professionalId', 'professionalName', 'serviceId', 'serviceName',
+                     'date', 'start', 'end', 'duration', 'price', 'status', 'origin', 'notes', 'createdAt', 'notify', 'reminders', 'deposit'])
+        && data().origin == 'online'
+        && ((depRequired(svcOf(data().serviceId)) && data().status == 'aguardando_sinal' && depositOk(data().deposit, svcOf(data().serviceId)))
+            || (!depRequired(svcOf(data().serviceId)) && data().status in ['agendado', 'confirmado'] && !('deposit' in data())))
+        && data().clientId == null
+        && data().clientName is string && data().clientName.size() >= 3 && data().clientName.size() <= 80
+        && data().clientPhone is string && data().clientPhone.matches('^55[0-9]{10,11}$')
+        && data().date is string && data().date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data().start is string && data().start.matches('^[0-2][0-9]:[0-5][0-9]$')
+        && data().end is string && data().end > data().start
+        && data().notes is string && data().notes.size() <= 500
+        && data().reminders.size() == 0
+        && get(path('settings', 'salon')).data.get('publicBookingOn', true) == true
+        && exists(path('services', data().serviceId))
+        && get(path('services', data().serviceId)).data.get('active', true) == true
+        && get(path('services', data().serviceId)).data.get('online', true) == true
+        && data().professionalId in get(path('services', data().serviceId)).data.professionalIds
+        && data().duration == get(path('services', data().serviceId)).data.duration
+        && data().price == get(path('services', data().serviceId)).data.price
+        && getAfter(path('publicSlots', lockIdOf(data().professionalId, data().date, data().start))).data.apptId == id;
+
+      // cliente cancelando pelo link (só agendado/confirmado → cancelado)
+      allow update: if !isUser()
+        && resource.data.status in ['agendado', 'confirmado', 'aguardando_sinal']
+        && data().status == 'cancelado'
+        && data().cancelledBy == 'cliente'
+        && changedOnly(['status', 'cancelledAt', 'cancelledBy']);
+    }
+
+    // Travas de horário (vitrine pública: só profissional/data/hora — sem dados da cliente)
+    match /publicSlots/{lockId} {
+      allow read: if true;
+      allow write: if can('agendaEdit');
+      allow create: if !isUser()
+        && onlyKeys(['professionalId', 'date', 'time', 'apptId', 'kind'])
+        && data().kind == 'appt'
+        && lockId == lockIdOf(data().professionalId, data().date, data().time)
+        && !exists(path('appointments', data().apptId))
+        && getAfter(path('appointments', data().apptId)).data.origin == 'online'
+        && getAfter(path('appointments', data().apptId)).data.professionalId == data().professionalId
+        && getAfter(path('appointments', data().apptId)).data.date == data().date
+        && data().time >= getAfter(path('appointments', data().apptId)).data.start
+        && data().time < getAfter(path('appointments', data().apptId)).data.end;
+      allow delete: if !isUser()
+        && resource.data.kind == 'appt'
+        && getAfter(path('appointments', resource.data.apptId)).data.status == 'cancelado';
+    }
+
+    // Índice por telefone para a cliente ver/cancelar o que marcou (só quem sabe o número)
+    match /clientIndex/{phone}/bookings/{apptId} {
+      allow read: if true;
+      allow write: if can('agendaEdit') || can('checkout');
+      allow create: if !isUser()
+        && onlyKeys(['apptId', 'date', 'start', 'end', 'duration', 'professionalId', 'serviceName', 'professionalName', 'status', 'depositAmount', 'expiresAt', 'depositMode'])
+        && data().apptId == apptId
+        && !exists(path('appointments', apptId))
+        && getAfter(path('appointments', apptId)).data.clientPhone == phone
+        && getAfter(path('appointments', apptId)).data.origin == 'online'
+        && data().status == getAfter(path('appointments', apptId)).data.status;
+      allow update: if !isUser()
+        && changedOnly(['status'])
+        && data().status == 'cancelado'
+        && getAfter(path('appointments', apptId)).data.status == 'cancelado';
+    }
+
+    match /blocks/{id} {
+      allow read: if isUser();
+      allow write: if can('agendaEdit');
+    }
+
+    // ---------------- dinheiro ----------------
+    match /finance/{id} {
+      allow read: if can('finance') || (can('checkout') && resource.data.status == 'pendente');
+      allow create: if can('finance') || (can('checkout') && data().type == 'in') || (can('clients') && data().category == 'Pacote');
+      allow update: if can('finance') || (can('checkout') && changedOnly(['status', 'method', 'paidAt']));
+      allow delete: if can('finance');
+    }
+    match /closings/{id} {
+      allow read: if can('team') || can('finance') || (isUser() && resource.data.professionalId == myPro());
+      allow write: if can('team') || can('finance');
+    }
+    match /payouts/{id} {
+      allow read: if can('team') || can('finance') || (isUser() && resource.data.professionalId == myPro());
+      allow write: if can('team') || can('finance');
+    }
+
+    // ---------------- WhatsApp ----------------
+    match /messages/{id} {
+      allow read: if can('whatsapp');
+      allow create: if can('whatsapp') && data().status == 'fila';
+      allow update: if can('whatsapp') && changedOnly(['status', 'error', 'tries']) && data().status in ['fila', 'cancelada'];
+      allow delete: if isAdmin();
+    }
+    match /waCommands/{id} {
+      allow read: if can('whatsapp');
+      allow create: if can('whatsapp') && data().status == 'pendente' && data().cmd in ['connect', 'logout', 'status', 'restart'];
+      allow update, delete: if false;
+    }
+  }
+}
