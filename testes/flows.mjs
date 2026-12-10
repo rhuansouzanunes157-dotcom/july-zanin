@@ -11,6 +11,7 @@ const dbq = (fn, arg) => page.evaluate(fn, arg);
 await page.goto(base + '/index.html');
 await page.click('[data-demo="july@demo.com"]');
 await page.waitForSelector('.kpis');
+await page.evaluate(() => import('./assets/js/app.js').then((m) => m.S.db.update('settings', 'salon', { loyalty: { on: false } }))); await page.waitForTimeout(300); // valores sem cashback (o cashback tem teste próprio em v32.mjs)
 
 // 1) novo agendamento com cliente nova
 await page.goto(base + '/index.html#/agenda');
@@ -34,7 +35,10 @@ const apptId = r.id;
 
 // 2) checkout de um atendimento de hoje
 const todayAppt = await dbq(() => { const s = JSON.parse(localStorage.getItem('jz_demo_db_v4')); const t = new Date(); const d = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; return Object.entries(s.appointments).find(([, a]) => a.date === d && ['agendado', 'confirmado'].includes(a.status))?.[0]; });
-await page.evaluate((id) => window.__app && import('./assets/js/modals.js').then((m) => m.openAppt(id)), todayAppt);
+// à noite o demo já tem todos os horários de hoje finalizados: cria um em aberto para o teste
+const openId = todayAppt || await page.evaluate(() => import('./assets/js/app.js').then((m) => { const t = new Date(); const d = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; return m.S.db.batch([{ op: 'set', path: 'appointments', id: 'ft1', data: { clientId: 'c3', clientName: 'Juliana Ribeiro', clientPhone: '5548999990003', professionalId: 'p_bia', professionalName: 'Bia Lima', serviceId: 's1', serviceName: 'Corte feminino', date: d, start: '06:00', end: '07:00', duration: 60, price: 120, status: 'confirmado', origin: 'painel', createdAt: Date.now(), reminders: {} } }]).then(() => 'ft1'); }));
+await page.waitForTimeout(300);
+await page.evaluate((id) => import('./assets/js/modals.js').then((m) => m.openAppt(id)), openId);
 await page.waitForSelector('[data-act="concluir"]');
 await page.screenshot({ path: `${shots}/f2-detalhe.png` });
 await page.click('[data-act="concluir"]');
@@ -45,7 +49,7 @@ await page.screenshot({ path: `${shots}/f3-checkout.png` });
 const stockBefore = await dbq(() => JSON.parse(localStorage.getItem('jz_demo_db_v4')).products.pr5.stock);
 await page.click('#co-ok');
 await page.waitForTimeout(800);
-r = await dbq((id) => { const s = JSON.parse(localStorage.getItem('jz_demo_db_v4')); const a = s.appointments[id]; const fins = Object.values(s.finance).filter((f) => f.apptId === id); return { status: a.status, total: a.checkout?.total, comm: a.commissionValue, pct: a.commissionPct, fins: fins.map((f) => f.category + ':' + f.amount), stock: s.products.pr5.stock }; }, todayAppt);
+r = await dbq((id) => { const s = JSON.parse(localStorage.getItem('jz_demo_db_v4')); const a = s.appointments[id]; const fins = Object.values(s.finance).filter((f) => f.apptId === id); return { status: a.status, total: a.checkout?.total, comm: a.commissionValue, pct: a.commissionPct, fins: fins.map((f) => f.category + ':' + f.amount), stock: s.products.pr5.stock }; }, openId);
 console.log('checkout', JSON.stringify(r), 'estoque antes', stockBefore);
 
 // 3) cancelar agendamento novo (libera travas)

@@ -8,6 +8,8 @@ import { icon, modal, toast, confirmDialog, busy, avatar, empty } from './ui.js'
 import { friendlyError } from './data.js';
 import { openApptForm, openAppt, openClientForm, clientStats, packageRemaining } from './modals.js';
 import { anamnesisFields, bindAnamnesis, readAnamnesis } from './anamnese.js';
+import { loyOn, cashbackOf } from './loyalty.js';
+import { isBlocked, suggestBlock, noShowsOf, openBlock, openUnblock, dismissSuggestion, blockHistory, canBlock } from './block.js';
 
 const PREFS = [
   ['drink', 'Bebida preferida', 'Ex.: café sem açúcar, água com gás'],
@@ -57,11 +59,14 @@ export function openClient(id, tab = 'resumo') {
         </div>
       </div>
       ${alerts.length ? `<div class="alert err mt">${icon('alert')}<div>${alerts.map(esc).join('<br>')}</div></div>` : ''}
+      ${isBlocked(c) ? `<div class="alert err mt" id="cl-blocked">${icon('lock')}<div class="grow"><b>Bloqueada para agendar online</b><span class="small" style="display:block">${esc(c.blocked.reason || '')} · ${fmtDateTime(c.blocked.at)} por ${esc(c.blocked.byName || 'equipe')}</span></div>${canBlock() ? '<button class="btn btn-soft btn-sm" data-a="desbloquear">Desbloquear</button>' : ''}</div>`
+        : suggestBlock(c) && canBlock() ? `<div class="alert warn mt" id="cl-suggest">${icon('alert')}<div class="grow"><b>${noShowsOf(c)} faltas sem avisar</b><span class="small" style="display:block">Quer bloquear o agendamento online dela? Ela passa a falar com o salão antes de marcar.</span></div><div class="row wrap" style="gap:6px"><button class="btn btn-ghost btn-sm" data-a="naobloq">Agora não</button><button class="btn btn-danger btn-sm" data-a="bloquear">Bloquear</button></div></div>` : ''}
       <div class="row wrap mt">
         ${app.can('agendaEdit') ? `<button class="btn btn-primary btn-sm" data-a="agendar">${icon('plus', 16)} Agendar</button>` : ''}
         ${c.phone ? `<a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${waLink(c.phone, `Olá, ${firstName(c.name)}! `)}">${icon('whatsapp', 16)} WhatsApp</a>` : ''}
         <button class="btn btn-ghost btn-sm" data-a="editar">${icon('edit', 16)} Editar</button>
         ${app.can('agendaEdit') ? `<button class="btn btn-ghost btn-sm" data-a="pacote">${icon('gift', 16)} Vender pacote</button>` : ''}
+        ${canBlock() && !isBlocked(c) && !suggestBlock(c) ? `<button class="btn btn-ghost btn-sm" data-a="bloquear">${icon('lock', 16)} Bloquear online</button>` : ''}
         ${S.isAdmin ? `<button class="btn btn-ghost btn-sm" data-a="excluir" style="color:var(--err)">${icon('trash', 16)} Excluir</button>` : ''}
       </div>
       <div class="tabs mt" id="cl-tabs">
@@ -87,6 +92,9 @@ export function openClient(id, tab = 'resumo') {
     const x = b.dataset.a;
     if (x === 'agendar') { m.close(); openApptForm({ clientId: c.id, clientName: c.name, clientPhone: c.phone }); }
     else if (x === 'editar') { m.close(); openClientForm(c.id, () => openClient(c.id)); }
+    else if (x === 'bloquear') openBlock(c, () => { m.close(); openClient(c.id); });
+    else if (x === 'desbloquear') openUnblock(c, () => { m.close(); openClient(c.id); });
+    else if (x === 'naobloq') { await dismissSuggestion(c); m.close(); openClient(c.id); }
     else if (x === 'pacote') { m.close(); const mod = await import('./views/pacotes.js'); mod.openPackageForm({ clientId: c.id }); }
     else if (x === 'excluir') {
       if (!(await confirmDialog({ title: 'Excluir cliente', text: `Excluir <b>${esc(c.name)}</b>? O histórico de atendimentos é mantido.`, ok: 'Excluir', danger: true }))) return;
@@ -115,8 +123,17 @@ function resumo(c, st, reviews) {
       <div class="card card-pad"><div class="small muted">Serviço favorito</div><b>${favSvc ? esc(favSvc[0]) : '—'}</b>${favPro ? `<div class="small muted">mais atendida por ${esc(firstName(favPro[0]))}</div>` : ''}</div>
       <div class="card card-pad"><div class="small muted">Satisfação</div><b>${avgScore != null ? `${'★'.repeat(Math.round(avgScore))}${'☆'.repeat(5 - Math.round(avgScore))} ${avgScore.toFixed(1)}` : 'sem avaliações'}</b>${reviews.length ? `<div class="small muted">${reviews.length} avaliação(ões)</div>` : ''}</div>
     </div>
+    ${loyOn() ? cashbackBox(c) : ''}
     ${pk.length ? `<h4 class="section-title">${icon('gift')} Pacotes</h4>${pk.map((p) => `<div class="row between card card-pad" style="padding:10px 14px;margin-bottom:6px"><span><b>${esc(p.serviceName)}</b> · ${p.sessions} sessões</span><span class="small">${packageRemaining(p)} restantes ${p.paidStatus === 'pendente' ? '<span class="badge warn">a receber</span>' : ''}</span></div>`).join('')}` : ''}
-    ${reviews.length ? `<h4 class="section-title">${icon('star')} Avaliações</h4>${sortBy(reviews, '-createdAt').slice(0, 5).map((r) => `<div class="card card-pad" style="padding:10px 14px;margin-bottom:6px"><div class="row between"><b class="stars">${'★'.repeat(r.score)}${'☆'.repeat(5 - r.score)}</b><span class="small muted">${fmtDate(r.date, { short: true })} · ${esc(r.serviceName || '')} · ${esc(firstName(r.professionalName || ''))}</span></div>${r.comment ? `<div class="small mt-s">“${esc(r.comment)}”</div>` : ''}</div>`).join('')}` : ''}`;
+    ${reviews.length ? `<h4 class="section-title">${icon('star')} Avaliações</h4>${sortBy(reviews, '-createdAt').slice(0, 5).map((r) => `<div class="card card-pad" style="padding:10px 14px;margin-bottom:6px"><div class="row between"><b class="stars">${'★'.repeat(r.score)}${'☆'.repeat(5 - r.score)}</b><span class="small muted">${fmtDate(r.date, { short: true })} · ${esc(r.serviceName || '')} · ${esc(firstName(r.professionalName || ''))}</span></div>${r.comment ? `<div class="small mt-s">“${esc(r.comment)}”</div>` : ''}</div>`).join('')}` : ''}${blockHistory(c)}`;
+}
+
+function cashbackBox(c) {
+  const cb = cashbackOf(c.id);
+  const L = { ganho: 'Ganhou', uso: 'Usou', ajuste: 'Ajuste' };
+  return `<div class="card card-pad mt cb-box" id="cl-cb"><div class="row between wrap"><div><div class="small muted">${icon('gift', 14)} Cashback</div><b class="cb-bal">${money(cb.balance)}</b>${cb.next ? `<div class="small muted">${money(cb.next.left)} vence em ${fmtDate(cb.next.exp, { short: true })}</div>` : ''}${cb.expired ? `<div class="tiny muted">${money(cb.expired)} já venceu</div>` : ''}</div></div>
+    ${cb.list.length ? `<details class="mt-s"><summary class="small">Extrato (${cb.list.length})</summary>${sortBy(cb.list, '-at').slice(0, 30).map((e) => `<div class="row between small" style="padding:4px 0;border-bottom:1px solid var(--line)"><span>${fmtDate(e.date, { short: true })} · ${L[e.kind] || e.kind}</span><b style="color:${e.kind === 'uso' ? 'var(--err)' : 'var(--ok)'}">${e.kind === 'uso' ? '−' : '+'} ${money(e.amount)}</b></div>`).join('')}</details>` : '<p class="tiny muted mt-s">Ela ganha cashback a cada atendimento pago.</p>'}
+  </div>`;
 }
 
 function ficha(c) {

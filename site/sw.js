@@ -1,6 +1,6 @@
 // Service worker: abre o painel e a página de agendamento mesmo sem internet.
 // Os dados continuam vindo do Firebase (que tem cache offline próprio).
-const VERSION = 'jz-v3.0.0';
+const VERSION = 'jz-v3.2.0';
 const SHELL = [
   './', './index.html', './agendar.html', './manifest.webmanifest', './agendar.webmanifest',
   './assets/css/base.css', './assets/css/app.css', './assets/css/agendar.css',
@@ -33,4 +33,22 @@ self.addEventListener('fetch', (e) => {
     if (res.ok || res.type === 'opaque') { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
     return res;
   })));
+});
+
+// Notificações (push): novo agendamento, cancelamento e comprovante de Pix
+self.addEventListener('push', (e) => {
+  let d = {}; try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data?.text() || '' }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'Salão', {
+    body: d.body || '', tag: d.tag || undefined, renotify: !!d.tag, data: { url: d.url || './index.html' },
+    icon: './assets/img/icon-192.png', badge: './assets/img/icon-192.png', vibrate: [80, 40, 80],
+  }));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = new URL(e.notification.data?.url || './index.html', self.registration.scope).href;
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+    const w = list.find((c) => c.url.startsWith(self.registration.scope) && !c.url.includes('agendar'));
+    if (w) { w.navigate(url).catch(() => {}); return w.focus(); }
+    return self.clients.openWindow(url);
+  }));
 });

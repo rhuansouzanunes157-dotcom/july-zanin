@@ -11,11 +11,11 @@ const SIZES = (process.env.SIZES || '360x740,390x844,430x932,768x1024,1366x768,1
 const SHOT = process.env.SHOT; const dir = '/tmp/shots/layout'; fs.mkdirSync(dir, { recursive: true });
 
 const ROUTES = [
-  ['inicio'], ['agenda'], ['espera'], ['clientes'], ['pacotes'], ['caixa'],
+  ['inicio'], ['agenda'], ['espera'], ['clientes'], ['pacotes'], ['vales'], ['caixa'],
   ['financeiro', ['resumo', 'lancamentos', 'receber', 'pagar', 'previsao', 'conferencia']],
   ['comissoes'], ['relatorios', null, ['geral', 'recebimentos', 'descontos', 'produtos', 'caixa']], ['equipe'], ['servicos'], ['estoque'],
   ['whatsapp', ['conexao', 'atendimento', 'automacoes', 'mensagens', 'campanhas', 'historico']],
-  ['config', ['salao', 'online', 'sinal', 'pagamentos', 'listas', 'ficha', 'feriados', 'backup', 'conta', 'plano']], ['ajuda'],
+  ['config', ['salao', 'online', 'sinal', 'pagamentos', 'fidelidade', 'listas', 'ficha', 'feriados', 'unidades', 'backup', 'conta', 'plano']], ['ajuda'],
 ];
 // janelas: [rota, como abrir (seletor ou função no navegador), nome]
 const MODALS = [
@@ -28,6 +28,8 @@ const MODALS = [
   ['equipe', '#view [data-edit]', 'profissional', ['perfil', 'servicos', 'horarios']], ['equipe', '#view [data-acc]', 'acesso'],
   ['servicos', '#view [data-s]', 'serviço'], ['estoque', '#view [data-p]', 'produto'], ['estoque', '#pr-sell', 'vender produto'], ['estoque', '#view [data-in]', 'entrada estoque'],
   ['inicio', 'PROOFS', 'comprovantes'],
+  ['vales', '#gc-new', 'vender vale'], ['vales', 'GIFTPAY', 'confirmar pix do vale'], ['vales', '#view [data-det]', 'detalhes do vale'],
+  ['inicio', '#goals-edit', 'metas'], ['equipe', '#view [data-gal]', 'galeria'], ['equipe', '#view [data-gcal]', 'google agenda'],
 ];
 
 const probe = (W) => () => {
@@ -82,6 +84,9 @@ for (const [W, H] of SIZES) {
     } else if (how === 'CHECK') {
       for (let k = 0; k < 7 && !(await p.$('#view [data-check]')); k++) { await p.click('#view [data-d="-1"]'); await p.waitForTimeout(300); }
       const b = await p.$('#view [data-check]'); if (b) { await b.click(); await p.waitForTimeout(600); }
+    } else if (how === 'GIFTPAY') {
+      await p.click('#view [data-f="aguardando"]'); await p.waitForTimeout(400);
+      const b = await p.$('#view [data-pay]'); if (b) { await b.click(); await p.waitForTimeout(600); }
     } else if (how === 'PROOFS') {
       await p.evaluate(() => Promise.all([import('./assets/js/proofs.js'), import('./assets/js/app.js')]).then(([pr, a]) => pr.openProofs(a.app)));
       await p.waitForTimeout(700);
@@ -103,6 +108,12 @@ for (const [W, H] of SIZES) {
   let issues = await b.evaluate(probe(W)).catch((e) => [String(e)]);
   ok(`[${W}] agendar: serviços`, issues.length === 0, issues);
   if (SHOT) await b.screenshot({ path: `${dir}/${W}-agendar-1.png`, fullPage: true });
+  for (const [hash, label] of [['?demo=1#vale', 'vale-presente'], ['?demo=1&p=p_bia', 'link da profissional']]) {
+    await b.goto(base + '/agendar.html' + hash); await b.waitForTimeout(1600);
+    issues = await b.evaluate(probe(W)).catch((e) => [String(e)]);
+    ok(`[${W}] agendar: ${label}`, issues.length === 0, issues);
+    if (SHOT) await b.screenshot({ path: `${dir}/${W}-agendar-${label.replace(/\W+/g, '_')}.png`, fullPage: true });
+  }
   await ctx.close();
 }
 await browser.close();

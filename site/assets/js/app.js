@@ -24,14 +24,15 @@ import vConfig from './views/config.js';
 import vAjuda from './views/ajuda.js';
 import vEspera from './views/espera.js';
 import vCaixa from './views/caixa.js';
+import vVales from './views/vales.js';
 import { lockDeleteOps } from './schedule.js';
 import { ensureBills } from './contas.js';
 import { demoProcessQueue } from './views/whatsapp.js';
 import { renderTemplate, apptVars } from './util.js';
 
-const VIEWS = [vInicio, vAgenda, vEspera, vClientes, vPacotes, vEquipe, vServicos, vEstoque, vFinanceiro, vCaixa, vComissoes, vRelatorios, vWhatsapp, vConfig, vAjuda];
+const VIEWS = [vInicio, vAgenda, vEspera, vClientes, vPacotes, vVales, vEquipe, vServicos, vEstoque, vFinanceiro, vCaixa, vComissoes, vRelatorios, vWhatsapp, vConfig, vAjuda];
 const NAV = [
-  { sec: null, ids: ['inicio', 'agenda', 'espera', 'clientes', 'pacotes'] },
+  { sec: null, ids: ['inicio', 'agenda', 'espera', 'clientes', 'pacotes', 'vales'] },
   { sec: 'Gestão', ids: ['financeiro', 'caixa', 'comissoes', 'relatorios'] },
   { sec: 'Salão', ids: ['equipe', 'servicos', 'estoque', 'whatsapp', 'config'] },
   { sec: null, ids: ['ajuda'] },
@@ -42,7 +43,7 @@ export const S = {
   db: null, auth: null, demo: DEMO,
   user: null, me: null, perms: {}, isAdmin: false, myPro: null,
   salon: { ...DEFAULT_SALON }, pros: [], staffPriv: {}, services: [], clients: [], appts: [], blocks: [],
-  products: [], lists: [], packages: [], finance: [], payouts: [], messages: [], users: [], waStatus: null,
+  products: [], lists: [], packages: [], loyalty: [], gifts: [], goals: [], finance: [], payouts: [], messages: [], users: [], waStatus: null,
   reviews: [], waitlist: [], intakes: [], closings: [], bills: [], waChats: [], financePending: [], sales: [], cash: [], cashMoves: [], cashDays: [], proofs: [], stockLog: [],
   loaded: new Set(), since: addDays(today(), -120),
   plan: resolvePlan(null, DEFAULT_PLAN),
@@ -154,6 +155,9 @@ function startSubscriptions() {
     sub('clients', db.watch('clients', {}, (a) => { S.clients = a; loaded('clients'); linkOrphans(); }, err('clients')));
     sub('packages', db.watch('packages', {}, (a) => { S.packages = a; loaded('packages'); }, err('packages')));
   }
+  sub('goals', db.watch('goals', {}, (a) => { S.goals = a; loaded('goals'); }, err('goals')));
+  if ((c('clients') || c('checkout')) && app.has('fidelidade')) sub('loyalty', db.watch('loyalty', {}, (a) => { S.loyalty = a; loaded('loyalty'); }, err('loyalty')));
+  if ((c('clients') || c('checkout') || c('finance')) && app.has('vales')) sub('gifts', db.watch('giftCards', {}, (a) => { S.gifts = a; loaded('gifts'); renderNav(); }, err('gifts')));
   if (c('finance')) {
     sub('finance', db.watch('finance', { where: [['date', '>=', S.since]] }, (a) => { S.finance = a; loaded('finance'); }, err('finance')));
     sub('financePending', db.watch('finance', { where: [['status', '==', 'pendente']] }, (a) => { S.financePending = a; loaded('financePending'); }, err('financePending')));

@@ -151,9 +151,35 @@ O sinal entra no financeiro como "Sinal" e é descontado automaticamente ao fina
 - **WhatsApp → Atendimento**: liga o menu automático, mostra as conversas que pediram a equipe e tem um **celular de teste** para conversar como se fosse a cliente (nada é enviado).
 - **Manual** dentro do sistema: primeiros passos com progresso, passo a passo de cada tela, busca, perguntas frequentes e **tour guiado** (oferecido no primeiro acesso).
 
-## 6.2 Planos (para vender a outros salões)
+## 6.2 Recursos da versão 3.2
 
-O sistema tem três planos: **Individual** (1 profissional; agenda, online, clientes e ficha, WhatsApp com lembretes e menu, caixa), **Expansão** (até 5 profissionais; + equipe com acessos, comissões, pacotes, estoque, lista de espera, campanhas, pesquisa, contas fixas e previsão, sinal Pix) e **Plus** (ilimitado; + Mercado Pago e, no futuro, atendente com IA).
+- **Horário fixo (repetir)**: no novo agendamento, "Repetir" toda semana ou a cada 2, 3 ou 4 semanas, de 2 a 26 vezes. Datas que não dão são avisadas antes. Ao cancelar, dá para cancelar os próximos da série.
+- **Bloqueio de clientes**: bloqueia o agendamento online de quem falta muito (sugestão a partir de 3 faltas), com motivo e histórico na ficha.
+- **Cashback** (Configurações → Fidelidade e vales): % do valor pago volta como crédito, com validade. É desconto do salão; a comissão continua sobre o valor cheio.
+- **Vale-presente**: vendido no balcão (entra no caixa na hora) ou pelo link `agendar.html#vale` com Pix manual. O vale pelo link só fica ativo depois que a equipe confirma o Pix em **Vales-presente**.
+- **Metas do mês** no Início, do salão e de cada profissional.
+- **Galeria "Nossos trabalhos"** na página de agendamento: até 30 fotos por profissional, comprimidas no aparelho e guardadas no Firestore (sem custo, sem Storage).
+- **Links prontos e QR code** (Configurações → Agendamento online): por profissional (`?p=`), por serviço (`?s=`) e do vale. No Instagram: link na bio e figurinha "Link" nos Stories (o botão "Reservar" do Instagram é só para parceiros da Meta).
+- **Multiunidade** (preparado; aba Unidades): com 2 ou mais unidades a cliente escolhe a unidade no agendamento e a agenda filtra por unidade.
+
+### Notificações no celular (push)
+Não precisa configurar nada no servidor: o robô cria as chaves sozinho na primeira vez. Cada pessoa liga em **Configurações → Minha conta → Notificações neste aparelho**.
+- **iPhone**: só funciona com o app adicionado à tela de início (Safari → Compartilhar → Adicionar à Tela de Início) e aberto pelo ícone. iOS 16.4 ou mais novo.
+- Opcional no `.env`: `PUSH_SUBJECT=https://endereco-do-site` (por padrão usa o endereço de `BOOKING_URL`).
+
+### Google Agenda por profissional
+1. No [Google Cloud Console](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com), com o **mesmo projeto do Firebase** selecionado, toque em **Ativar** na "Google Calendar API" (grátis).
+2. O e-mail do robô é o `client_email` do `service-account.json` (aparece no painel em Equipe → Google Agenda).
+3. Cada profissional, no Google Agenda do computador: Configurações da agenda → **Compartilhar com pessoas específicas** → adiciona o e-mail do robô com "Fazer alterações nos eventos" → copia o **ID da agenda** e cola no painel. O botão **Testar** confirma.
+4. Horários novos, remarcados e cancelados aparecem em até 1 minuto. Desligar remove os eventos.
+
+### Backup diário automático
+O robô guarda uma cópia completa todo dia às 3h no volume `robo_backups` da VPS e mantém os últimos 30 dias. Em **Configurações → Backup** a July vê as datas, faz um backup agora ou restaura uma data (precisa digitar RESTAURAR). Antes de restaurar, o robô guarda uma cópia do estado atual. Opcional no `.env`: `BACKUP_HOUR=3`, `BACKUP_KEEP_DAYS=30`.
+Copiar os backups para o computador: `docker compose cp robo:/backups ./backups`.
+
+## 6.3 Planos (para vender a outros salões)
+
+O sistema tem três planos: **Individual** (1 profissional; agenda, agendamento online, clientes e ficha, WhatsApp com lembretes e menu, caixa, notificações no celular e backup diário), **Expansão** (até 5 profissionais; + equipe com acessos, comissões, estoque, lista de espera, sinal Pix, cashback, metas e galeria de trabalhos) e **Plus** (ilimitado; + pacotes, campanhas, pesquisa de satisfação, contas fixas e previsão, relatórios completos, vitrine, Mercado Pago, vale-presente, Google Agenda, várias unidades e, no futuro, atendente com IA).
 
 - O plano de cada salão fica no documento `settings/plan` do Firestore, por exemplo `{ "plan": "expansao" }`. Só o fornecedor altera (pelo Console do Firebase); nem a dona do salão consegue mudar pelo painel.
 - Ajustes avulsos: `{ "plan": "individual", "modules": { "estoque": true }, "maxPros": 2 }`.
@@ -172,11 +198,11 @@ O sistema tem três planos: **Individual** (1 profissional; agenda, online, clie
 
 ## 8. Segurança (resumo)
 
-- Regras do Firestore testadas (96 cenários, incluindo sinal, lista de espera, ficha online, fotos, avaliações, contas fixas, conversas do WhatsApp e plano): cliente na página pública não lê dados de ninguém, não altera preço, não marca em horário ocupado e só cancela o próprio horário.
+- Regras do Firestore testadas (215 cenários, incluindo vale-presente, cashback, galeria, metas, notificações, Google Agenda e backup, incluindo sinal, lista de espera, ficha online, fotos, avaliações, contas fixas, conversas do WhatsApp e plano): cliente na página pública não lê dados de ninguém, não altera preço, não marca em horário ocupado e só cancela o próprio horário.
 - Duas clientes não conseguem pegar o mesmo horário ao mesmo tempo: cada 15 min da agenda tem uma "trava" que só pode ser criada uma vez.
 - Profissional não vê o financeiro nem a comissão das colegas; não consegue se dar permissões.
 - Status do WhatsApp só o robô escreve. A chave da Evolution fica só no `.env` da VPS.
 - LGPD: a cliente aceita receber mensagens ao agendar; a ficha tem "não enviar mensagens".
 
 ## 9. Backup
-Configurações → Backup → **Baixar** (uma vez por mês, guardar no Drive). O Firebase já mantém tudo na nuvem; o backup é a cópia de segurança de vocês.
+O robô faz backup automático todo dia (30 dias guardados, restauração pelo painel; veja 6.2). Além disso, Configurações → Backup → **Baixar** gera uma cópia para guardar no Drive (uma vez por mês). O Firebase já mantém tudo na nuvem; o backup é a cópia de segurança de vocês.

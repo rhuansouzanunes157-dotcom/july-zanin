@@ -74,7 +74,7 @@ await pub.close();
 // Expansão
 await setPlan('expansao');
 const lk = await locked(); console.log('locked', JSON.stringify(lk));
-ok('Expansão: libera comissões, estoque, espera e relatórios (pacotes só no Plus)', lk.length === 1 && /pacote/i.test(lk.join()), lk);
+ok('Expansão: libera comissões, estoque, espera e relatórios (pacotes e vales-presente só no Plus)', lk.length === 2 && /pacote/i.test(lk.join()) && /vale/i.test(lk.join()), lk);
 await go('relatorios');
 ok('Expansão: relatórios só com o resumo (sem abas nem exportação)', !(await page.$('#view [data-rt]')) && !(await page.$('#r-xlsx')) && !!(await page.$('#view .kpis')));
 await go('whatsapp');

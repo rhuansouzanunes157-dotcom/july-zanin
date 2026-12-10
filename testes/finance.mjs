@@ -28,6 +28,7 @@ await page.evaluate(() => localStorage.clear());
 await page.goto(base + '/index.html');
 await page.click('[data-demo="july@demo.com"]');
 await page.waitForSelector('.kpis');
+await page.evaluate(() => import('./assets/js/app.js').then((m) => m.S.db.update('settings', 'salon', { loyalty: { on: false } }))); await page.waitForTimeout(300); // estes testes conferem valores sem cashback (o cashback tem teste próprio em v32.mjs)
 await wait(1000);
 
 // ---------------------------------------------------------------- 1. checkout + clique duplo

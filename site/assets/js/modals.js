@@ -11,6 +11,7 @@ import {
 import { icon, modal, toast, confirmDialog, busy, avatar, formData, empty } from './ui.js';
 import { hoursFor, lockCreateOps, lockDeleteOps, lockTimes, lockIdsFor, freeStarts, overlaps, roundDuration } from './schedule.js';
 import { friendlyError } from './data.js';
+import { cashbackLine, loyOn, giftOn, cashbackOf, maxUse, earnFor, earnOp, useOp, findGift, giftState, giftUseOps, fmtCode, GIFT_STATUS } from './loyalty.js';
 import { openClient, clientAlerts, addPhotos } from './ficha.js';
 import { FID, sinalEntry, depositPaid, depositHeld, depositNeedsDecision, depositLate, reopenOps, resolveDepositOps, apptEntries, checkoutStatusFrom } from './ledger.js';
 
@@ -81,6 +82,9 @@ export function openApptForm(pre = {}) {
           ${editing ? `<label class="field"><span>Status</span><select name="status">${Object.entries(STATUS).filter(([k]) => k !== 'concluido' || editing.status === 'concluido').map(([k, v]) => `<option value="${k}" ${k === a.status ? 'selected' : ''}>${v.label}</option>`).join('')}</select></label>` : '<div></div>'}
         </div>
         <label class="field"><span>Observações</span><textarea name="notes" rows="2" placeholder="Ex.: cliente prefere tom mais claro">${esc(a.notes || '')}</textarea></label>
+        ${!editing ? `<div class="rep-row"><label class="field"><span>Repetir</span><select id="af-rep"><option value="0">Não repete</option><option value="7">Toda semana</option><option value="14">A cada 2 semanas</option><option value="21">A cada 3 semanas</option><option value="28">A cada 4 semanas</option></select></label>
+          <label class="field hidden" id="af-rep-n-f"><span>Quantas vezes (total)</span><input id="af-rep-n" type="number" inputmode="numeric" min="2" max="26" value="4"></label></div>
+          <div id="af-rep-info" class="small muted"></div>` : ''}
         ${!editing && pre.carryDeposit ? `<label class="check alert ok" style="margin:0"><input type="checkbox" id="af-carry" checked> Usar o sinal de ${money(pre.carryDeposit.amount)} já pago neste novo horário</label>` : ''}
         ${!editing && waOn ? `<label class="check"><input type="checkbox" name="notify" checked> Enviar confirmação pelo WhatsApp</label>` : ''}
       </form>`,
@@ -189,6 +193,16 @@ export function openApptForm(pre = {}) {
   fillServices();
   if (!editing) onService(); else { renderPkg(); refreshSlots(); }
   showClientInfo();
+  const repInfo = () => {
+    const sel = m.$('#af-rep'); if (!sel) return;
+    const step = Number(sel.value) || 0, n = Math.min(26, Math.max(2, Number(m.$('#af-rep-n').value) || 2));
+    m.$('#af-rep-n-f').classList.toggle('hidden', !step);
+    const d0 = $('date').value;
+    m.$('#af-rep-info').innerHTML = step && d0 ? `${icon('calendar', 14)} ${n} horários: de ${fmtDate(d0)} até ${fmtDate(addDays(d0, step * (n - 1)))}. Datas sem horário livre são puladas (você vê antes de salvar).` : '';
+  };
+  m.$('#af-rep')?.addEventListener('change', repInfo);
+  m.$('#af-rep-n')?.addEventListener('input', repInfo);
+  $('date').addEventListener('change', repInfo);
 
   m.$('#af-save').onclick = (ev) => busy(ev.currentTarget, async () => {
     const d = formData(f);
@@ -259,16 +273,61 @@ export function openApptForm(pre = {}) {
       ops.push(...lockOps({ ...appt, id }));
     }
     const io = indexOp({ ...appt, id }); if (io) ops.push(io);
+    // repetição: cria os próximos horários da série (pula datas sem horário)
+    const repStep = !editing ? Number(m.$('#af-rep')?.value) || 0 : 0;
+    let repMade = 0;
+    if (repStep) {
+      const n = Math.min(26, Math.max(2, Number(m.$('#af-rep-n').value) || 2));
+      const seriesId = S.db.newId('appointments');
+      appt.seriesId = seriesId; appt.seriesIdx = 1; appt.seriesStep = repStep;
+      const plan = await planSeries({ pro, appt, step: repStep, n });
+      if (plan.skip.length) {
+        const ok = await confirmDialog({ title: 'Algumas datas não têm horário', text: `Estas datas serão puladas:<br>${plan.skip.map((x) => `• ${esc(fmtDate(x.date))}: ${esc(x.why)}`).join('<br>')}<br><br>Criar os outros ${plan.ok.length + 1} horários?`, ok: 'Criar assim' });
+        if (!ok) { delete appt.seriesId; delete appt.seriesIdx; delete appt.seriesStep; return; }
+      }
+      plan.ok.forEach((date, i) => {
+        const nid = S.db.newId('appointments');
+        const ap = { ...appt, date, seriesIdx: i + 2, packageId: null, fit: false, reminders: { confirm: Date.now() }, status: 'agendado' };
+        delete ap.deposit;
+        ops.push({ op: 'set', path: 'appointments', id: nid, data: ap });
+        ops.push(...lockCreateOps({ ...ap, id: nid }));
+        const io2 = indexOp({ ...ap, id: nid }); if (io2) ops.push(io2);
+      });
+      repMade = plan.ok.length + 1;
+    }
     if (pre.waitlistId && !editing) ops.push({ op: 'update', path: 'waitlist', id: pre.waitlistId, data: { status: 'agendada', closedAt: Date.now(), apptId: id } });
     try {
       await S.db.batch(ops);
-      toast(editing ? 'Agendamento atualizado.' : 'Agendamento criado.');
+      toast(editing ? 'Agendamento atualizado.' : repMade ? `${repMade} agendamentos criados (série).` : 'Agendamento criado.');
       m.close();
     } catch (e) {
       if (e.code === 'permission-denied' && ops.some((o) => o.op === 'create')) { refreshSlots(); return toast('Alguém acabou de marcar esse horário. Escolha outro.', 'err', 5000); }
       toast(friendlyError(e), 'err');
     }
   });
+}
+
+// Datas da série: confere expediente, bloqueios, agenda e travas de cada data
+async function planSeries({ pro, appt, step, n }) {
+  const ok = [], skip = [];
+  for (let k = 1; k < n; k++) {
+    const date = addDays(appt.date, step * k);
+    const h = hoursFor(pro, date, S.salon);
+    const s0 = toMin(appt.start), s1 = s0 + appt.duration;
+    let why = '';
+    if (!h.on) why = h.reason || 'não atende';
+    else if (s0 < toMin(h.start) || s1 > toMin(h.end)) why = 'fora do expediente';
+    else if ((h.breaks || []).some(([b0, b1]) => s0 < toMin(b1) && s1 > toMin(b0))) why = 'intervalo';
+    else if (S.blocks.some((b) => b.professionalId === pro.id && b.date === date && s0 < toMin(b.end) && s1 > toMin(b.start))) why = 'horário bloqueado';
+    else if (overlaps(S.appts, { professionalId: pro.id, date, start: appt.start, duration: appt.duration }).length) why = 'horário ocupado';
+    else {
+      const want = lockIdsFor(pro.id, date, appt.start, appt.duration);
+      const locks = await fetchLocks(pro.id, date).catch(() => []);
+      if (locks.some((l) => want.includes(l.id))) why = 'horário ocupado';
+    }
+    if (why) skip.push({ date, why }); else ok.push(date);
+  }
+  return { ok, skip };
 }
 
 // ===========================================================================
@@ -299,12 +358,14 @@ export function openAppt(id) {
         <span class="badge ${st.cls}">${st.label}</span>
       </div>
       ${alerts.length ? `<div class="alert err mt-s small">${icon('alert')}<div>${alerts.map(esc).join('<br>')}</div></div>` : ''}
+      ${c && isActive && cashbackLine(c) ? `<div class="alert ok mt-s small" id="ap-cb">${icon('gift', 15)}<div>Ela tem ${cashbackLine(c)} para usar ao finalizar.</div></div>` : ''}
       ${dep ? `<div class="alert ${depositNeedsDecision(a) || depositLate(a) ? 'err' : dep.status === 'pago' ? 'ok' : 'warn'} mt-s small">${icon('pix')}<div>Sinal de <b>${money(dep.amount)}</b> ${depositPaid(a) ? `pago${dep.paidAt ? ` em ${fmtDateTime(dep.paidAt)}` : ''}${dep.mode === 'mercadopago' ? ' (Mercado Pago)' : dep.mode === 'transferido' ? ' (transferido de outro horário)' : ''}${dep.status === 'pago_apos_expirar' ? ' <b>depois do prazo</b>' : ''}` : dep.status === 'expirado' ? 'não pago no prazo' : `aguardando pagamento${dep.expiresAt ? ` até ${fmtDateTime(dep.expiresAt)}` : ''}`}${dep.resolution === 'retido' ? ' · <b>retido pelo salão</b>' : dep.resolution === 'devolvido' ? ' · <b>devolvido à cliente</b>' : dep.resolution === 'transferido' ? ' · <b>usado em outro horário</b>' : ''}${depositNeedsDecision(a) || depositLate(a) ? '<br><b>Decida se o sinal fica com o salão ou se devolve.</b>' : ''}</div></div>` : ''}
       <dl class="ap-info">
         <div><dt>Serviço</dt><dd>${esc(a.serviceName)}</dd></div>
         <div><dt>Profissional</dt><dd><span class="dot" style="--c:${color}"></span> ${esc(a.professionalName)}</dd></div>
         <div><dt>Data</dt><dd>${fmtDate(a.date, { long: true })}</dd></div>
         <div><dt>Horário</dt><dd>${a.start} – ${a.end}</dd></div>
+        ${a.seriesId ? `<div id="ap-series"><dt>Repete</dt><dd>${seriesText(a)}</dd></div>` : ''}
         <div><dt>Valor</dt><dd>${pkg ? `Pacote (${esc(pkg.serviceName)})` : money(a.price)}</dd></div>
         ${co ? `<div><dt>Pagamento</dt><dd>${money(co.total)} · ${PAY_METHODS[co.method] || '—'} ${co.paidStatus === 'pendente' ? '<span class="badge warn">pendente</span>' : '<span class="badge ok">pago</span>'}</dd></div>` : ''}
         ${a.commissionValue != null && (app.can('team') || a.professionalId === S.myPro) ? `<div><dt>Comissão</dt><dd>${money(a.commissionValue)} (${a.commissionPct}%)</dd></div>` : ''}
@@ -398,6 +459,17 @@ export async function confirmDeposit(a, { silent = false } = {}) {
   return true;
 }
 
+// Série (agendamento recorrente)
+export function seriesOf(a) { return a?.seriesId ? sortBy(S.appts.filter((x) => x.seriesId === a.seriesId), 'date') : []; }
+export function nextOfSeries(a) { return seriesOf(a).filter((x) => x.id !== a.id && x.date > a.date && OPEN.includes(x.status) && !x.deposit); }
+function seriesText(a) {
+  const all = seriesOf(a); const i = all.findIndex((x) => x.id === a.id) + 1;
+  const step = a.seriesStep || 0;
+  const every = { 7: 'toda semana', 14: 'a cada 2 semanas', 21: 'a cada 3 semanas', 28: 'a cada 4 semanas' }[step] || 'série';
+  const nx = nextOfSeries(a)[0];
+  return `${icon('repeat', 14)} ${every} · ${i} de ${all.length}${nx ? ` · próximo ${fmtDate(nx.date, { short: true })}` : ''}`;
+}
+
 export async function setStatus(a, status, extra = {}, moreOps = []) {
   const ops = [{ op: 'update', path: 'appointments', id: a.id, data: { status, updatedAt: Date.now(), ...extra } }, ...moreOps];
   if (ACTIVE(a) && !ACTIVE({ status })) {
@@ -427,6 +499,7 @@ function openCancel(a, status = 'cancelado') {
       ${status === 'cancelado' ? '<label class="field"><span>Motivo (opcional)</span><input id="cx-r" placeholder="Ex.: cliente pediu para remarcar"></label>' : ''}
       ${held ? depChoice(a, status === 'faltou' ? 'retido' : '') : ''}
       ${waOn ? '<label class="check"><input type="checkbox" id="cx-n" checked> Avisar a cliente pelo WhatsApp</label>' : ''}
+      ${status === 'cancelado' && nextOfSeries(a).length ? `<label class="check"><input type="checkbox" id="cx-series"> Cancelar também os próximos ${nextOfSeries(a).length} horários desta série</label>` : ''}
     </div>`,
     footer: `<button class="btn btn-ghost" data-close>Voltar</button><button class="btn btn-danger" id="cx-ok">${status === 'faltou' ? 'Marcar falta' : 'Cancelar horário'}</button>`,
   });
@@ -437,8 +510,15 @@ function openCancel(a, status = 'cancelado') {
       if (fresh && !OPEN.includes(fresh.status)) { toast('Este horário já foi alterado em outro aparelho. Feche e abra de novo.', 'err'); m.close(); return; }
       const extra = status === 'cancelado' ? { cancelledAt: Date.now(), cancelledBy: 'salao', cancelReason: m.$('#cx-r')?.value.trim() || '', notifyCancel: !!m.$('#cx-n')?.checked } : { noShowAt: Date.now() };
       const res = held ? m.$('[name=dep]:checked')?.value : '';
-      await setStatus(a, status, extra, res ? resolveDepositOps(a, res, { method: m.$('#dep-m')?.value, by: S.user.uid }) : []);
-      toast(status === 'faltou' ? 'Falta registrada.' : 'Agendamento cancelado.'); m.close();
+      const more = res ? resolveDepositOps(a, res, { method: m.$('#dep-m')?.value, by: S.user.uid }) : [];
+      const rest = m.$('#cx-series')?.checked ? nextOfSeries(a) : [];
+      for (const x of rest) {
+        more.push({ op: 'update', path: 'appointments', id: x.id, data: { status: 'cancelado', updatedAt: Date.now(), ...extra, notifyCancel: false } });
+        more.push(...lockDeleteOps(x, await fetchLocks(x.professionalId, x.date).catch(() => [])));
+        if (x.clientPhone) more.push({ op: 'set', path: `clientIndex/${x.clientPhone}/bookings`, id: x.id, data: { status: 'cancelado' }, merge: true });
+      }
+      await setStatus(a, status, extra, more);
+      toast(status === 'faltou' ? 'Falta registrada.' : rest.length ? `${rest.length + 1} horários cancelados.` : 'Agendamento cancelado.'); m.close();
     } catch (err) { toast(friendlyError(err), 'err'); }
   });
 }
@@ -482,6 +562,8 @@ export function openCheckout(id) {
   const pkgUnit = pkg ? round2((Number(pkg.price) || 0) / Math.max(1, Number(pkg.sessions) || 1)) : 0;
   const okDisc = canDiscount();
   const group = a.groupId ? sortBy(S.appts.filter((x) => x.groupId === a.groupId && x.id !== a.id && !x.checkout && OPEN.includes(x.status)), 'start') : [];
+  const cbBal = a.clientId && loyOn() ? cashbackOf(a.clientId).balance : 0;
+  let gift = null; // vale aplicado
   const m = modal({
     title: 'Finalizar e receber', size: 'md', cls: 'co-modal',
     body: `
@@ -505,6 +587,10 @@ export function openCheckout(id) {
           <div class="row mt-s"><select id="co-mat" class="grow"><option value="">+ Outro material usado…</option>${usable.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div></div>` : ''}
         ${forSale.length ? `<div class="co-sec"><div class="co-h">${icon('tag', 16)} Produtos vendidos</div><div id="co-lines" class="stack" style="gap:6px"></div>
           <div class="row mt-s"><select id="co-prod" class="grow"><option value="">+ Adicionar produto…</option>${forSale.map((p) => `<option value="${p.id}" ${p.controls !== false && Number(p.stock) < psize(p) ? 'disabled' : ''}>${esc(p.name)} — ${money(p.price)}${p.controls !== false ? ` (${fmtStock(p)})` : ''}</option>`).join('')}</select></div></div>` : ''}
+        ${!pkg && ((loyOn() && cbBal > 0) || giftOn()) ? `<div class="co-sec" id="co-cred"><div class="co-h">${icon('gift', 16)} Cashback e vale-presente</div>
+          ${loyOn() && cbBal > 0 ? `<label class="check"><input type="checkbox" id="co-cb" checked> Usar cashback <b>(saldo ${money(cbBal)})</b></label>` : ''}
+          ${giftOn() ? `<div class="row gift-in"><input id="co-gift" class="grow" placeholder="Código do vale-presente" autocomplete="off" autocapitalize="characters"><button type="button" class="btn btn-soft btn-sm" id="co-gift-ok">Aplicar</button></div><div id="co-gift-info" class="small"></div>` : ''}
+        </div>` : ''}
         <div class="grid2"><label class="field"><span>Gorjeta <i class="muted">(vai para ${esc(firstName(a.professionalName))})</i></span><input name="tip" inputmode="decimal" value="0"></label>
           <label class="field"><span>Situação</span><select name="paidStatus"><option value="pago">Pago agora</option><option value="pendente">Fica pendente (a receber)</option></select></label></div>
         <div class="co-sum card card-pad">
@@ -513,8 +599,11 @@ export function openCheckout(id) {
           <div class="row between small" id="s-prod-r"><span>Produtos</span><span id="s-prod"></span></div>
           <div class="row between small" id="s-tip-r"><span>Gorjeta</span><span id="s-tip"></span></div>
           ${depPaid ? `<div class="row between small"><span>${icon('pix', 13)} Sinal já pago</span><span>− ${money(depPaid)}</span></div>` : ''}
+          <div class="row between small" id="s-cb-r" hidden><span>Cashback usado</span><span id="s-cb"></span></div>
+          <div class="row between small" id="s-gift-r" hidden><span>Vale-presente</span><span id="s-gift"></span></div>
           <div class="row between co-total"><span>Total a receber</span><b id="co-total"></b></div>
           <div class="row between tiny muted"><span>Comissão de ${esc(firstName(a.professionalName))} (${pct}%${S.salon.commissionBase === 'liquido' ? ', sobre o líquido' : ''})</span><span id="co-comm"></span></div>
+          <div class="row between tiny" id="s-earn-r" hidden style="color:var(--ok)"><span>${icon('gift', 13)} Ela ganha de cashback</span><span id="s-earn"></span></div>
           <div class="row between tiny muted" id="s-mat-r"><span>Custo do material</span><span id="s-mat"></span></div>
           <div id="co-exc" class="small mt-s" style="color:var(--err)"></div>
         </div>
@@ -533,7 +622,12 @@ export function openCheckout(id) {
     const prod = round2(sum(lines, (l) => l.price * l.qty));
     const tip = Math.max(0, round2(parseMoney(f.tip.value)));
     const excess = round2(Math.max(0, depPaid - svcNet - prod));
-    const due = Math.max(0, round2(svcNet + prod + tip - depPaid));
+    const bill = Math.max(0, round2(svcNet + prod - depPaid));
+    const cb = m.$('#co-cb')?.checked ? maxUse(cbBal, bill) : 0;
+    const gUse = gift ? round2(Math.min(gift.balance, bill - cb)) : 0;
+    const cred = round2(cb + gUse);
+    const earn = a.clientId ? earnFor({ svcNet, prod, cbUsed: cb, pkg: !!pkg, courtesy }) : 0;
+    const due = Math.max(0, round2(svcNet + prod + tip - depPaid - cred));
     const mat = round2(sum(mats, (x) => { const p = S.products.find((y) => y.id === x.productId); return p ? x.qty * unitCost(p) : 0; }));
     pe.setDue(due);
     const pay = pe.get();
@@ -547,11 +641,23 @@ export function openCheckout(id) {
     m.$('#s-tip-r').hidden = !tip; m.$('#s-tip').textContent = money(tip);
     m.$('#s-mat-r').hidden = !mat; m.$('#s-mat').textContent = money(mat);
     m.$('#co-total').textContent = money(due);
+    m.$('#s-cb-r').hidden = !cb; m.$('#s-cb').textContent = `− ${money(cb)}`;
+    m.$('#s-gift-r').hidden = !gUse; m.$('#s-gift').textContent = `− ${money(gUse)}`;
+    m.$('#s-earn-r').hidden = !earn; m.$('#s-earn').textContent = money(earn);
     m.$('#co-comm').textContent = money(round2(commBase * pct / 100) + tip);
     m.$('#co-exc').textContent = excess ? `O sinal pago é maior que o total. Fica lançado "a pagar" a devolução de ${money(excess)} para a cliente.` : '';
     m.$('#co-pay-sec').hidden = f.paidStatus.value === 'pendente' || due <= 0;
-    return { price, disc, svcNet, prod, tip, excess, commBase, due, mat, courtesy };
+    return { price, disc, svcNet, prod, tip, excess, commBase, due, mat, courtesy, cb, gUse, cred, earn };
   };
+  const giftInfo = (html, cls = '') => { const b = m.$('#co-gift-info'); if (b) b.innerHTML = html ? `<div class="alert ${cls} mt-s">${html}</div>` : ''; };
+  m.$('#co-gift-ok')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
+    const g = await findGift(m.$('#co-gift').value);
+    const st = giftState(g);
+    if (!g) { gift = null; giftInfo(`${icon('alert', 15)} Código não encontrado. Confira as letras.`, 'err'); }
+    else if (st !== 'ativo') { gift = null; giftInfo(`${icon('alert', 15)} Este vale está <b>${esc(GIFT_STATUS[st].label.toLowerCase())}</b>${st === 'aguardando' ? ': confirme o pagamento em Vales antes de usar' : ''}.`, 'err'); }
+    else { gift = g; giftInfo(`${icon('check', 15)} Vale <b>${esc(fmtCode(g.id))}</b>${g.toName ? ` de ${esc(g.toName)}` : ''}: saldo ${money(g.balance)}. <button type="button" class="link-btn" id="co-gift-rm">remover</button>`, 'ok'); m.$('#co-gift-rm').onclick = () => { gift = null; m.$('#co-gift').value = ''; giftInfo(''); calc(); }; }
+    calc();
+  }));
   const drawLines = () => {
     const box = m.$('#co-lines'); if (!box) return;
     box.innerHTML = lines.map((l, i) => `<div class="row"><span class="grow">${esc(l.name)}</span><input type="number" min="1" value="${l.qty}" data-q="${i}" style="width:70px"><span class="nowrap" style="width:90px;text-align:right">${money(l.price * l.qty)}</span><button type="button" class="icon-btn sm" data-rm="${i}">${icon('x', 16)}</button></div>`).join('');
@@ -579,7 +685,7 @@ export function openCheckout(id) {
   f.addEventListener('input', calc); f.addEventListener('change', calc);
   drawMats(); calc();
   m.$('#co-ok').onclick = (e) => busy(e.currentTarget, async () => {
-    const { disc, svcNet, prod, tip, excess, commBase, due, mat, courtesy } = calc();
+    const { disc, svcNet, prod, tip, excess, commBase, due, mat, courtesy, cb, gUse, cred, earn } = calc();
     const paidStatus = due > 0 ? f.paidStatus.value : 'pago';
     const pay = pe.get();
     if (paidStatus === 'pago' && due > 0 && Math.abs(pay.paid - due) > 0.009) return toast(pay.paid < due ? `Falta lançar ${money(due - pay.paid)} nas formas de pagamento.` : `As formas somam ${money(pay.paid)}, mais que o total ${money(due)}.`, 'err', 4500);
@@ -591,21 +697,26 @@ export function openCheckout(id) {
     if (fresh?.checkout) { toast('Este atendimento já foi finalizado em outro aparelho.', 'err', 5000); m.close(); return; }
     if (paidStatus === 'pago' && due > 0) { const why = await ensureOpen(); if (why) return toast(why, 'err', 6000); }
     if (fresh && ['cancelado', 'faltou'].includes(fresh.status)) { toast('Este horário foi cancelado em outro aparelho.', 'err', 5000); m.close(); return; }
+    if (gUse > 0) { const g = await S.db.get('giftCards', gift.id).catch(() => null); if (giftState(g) !== 'ativo' || round2(g.balance) < gUse - 0.009) { gift = null; giftInfo(`${icon('alert', 15)} O saldo deste vale mudou (foi usado em outro aparelho). Aplique de novo.`, 'err'); calc(); return; } }
     // estoque: material usado (na medida) + produtos vendidos (por embalagem). Guardado para poder estornar.
     const stock = stockMoves(mats, lines);
     const neg = goesNegative(stock);
     if (neg.length && !(await confirmDialog({ title: 'Estoque vai ficar negativo', text: `${neg.map(({ p }) => `<b>${esc(p.name)}</b> (tem ${esc(fmtStock(p))})`).join(', ')}. Registrar mesmo assim? Depois dê entrada da compra em Estoque.`, ok: 'Registrar' }))) return;
-    const svcDue = round2(Math.max(0, svcNet - depPaid)); // o sinal já entrou no financeiro quando foi pago
-    const prodDue = round2(Math.max(0, prod - Math.max(0, depPaid - svcNet)));
+    const pre = round2(depPaid + cred); // sinal (já no financeiro), cashback (desconto do salão) e vale (pago na venda)
+    const svcDue = round2(Math.max(0, svcNet - pre));
+    const prodDue = round2(Math.max(0, prod - Math.max(0, pre - svcNet)));
     const now = Date.now();
     const payLines = paidStatus === 'pago' ? pay.lines : [];
     const ops = [{
       op: 'update', path: 'appointments', id: a.id, data: {
         status: 'concluido', updatedAt: now, completedAt: a.completedAt || now,
-        checkout: { total, service: svcNet, discount: disc, discountReason: disc && !courtesy ? f.dreason.value : null, courtesy: courtesy ? (f.creason?.value || 'Cortesia') : null, tip, products: lines, materials: mats.filter((x) => x.qty > 0), materialCost: mat, method, payments: payLines, fee: paidStatus === 'pago' ? pay.fee : 0, paidStatus, deposit: depPaid, depositExcess: excess, commissionBase: commBase, stock, at: now, by: S.user.uid },
+        checkout: { total, service: svcNet, discount: disc, discountReason: disc && !courtesy ? f.dreason.value : null, courtesy: courtesy ? (f.creason?.value || 'Cortesia') : null, tip, products: lines, materials: mats.filter((x) => x.qty > 0), materialCost: mat, method, payments: payLines, fee: paidStatus === 'pago' ? pay.fee : 0, paidStatus, deposit: depPaid, depositExcess: excess, commissionBase: commBase, stock, at: now, by: S.user.uid, ...(cred ? { credit: cred } : {}), ...(cb ? { cashbackUsed: cb } : {}), ...(earn ? { cashbackEarned: earn } : {}), ...(gUse ? { gift: { id: gift.id, amount: gUse } } : {}) },
         commissionPct: pct, commissionValue, price: pkg ? (a.price || 0) : round2(svcNet + disc),
       },
     }];
+    if (cb) ops.push(useOp(a, cb, { by: S.user.uid, now }));
+    if (earn) ops.push(earnOp(a, earn, { by: S.user.uid, now }));
+    if (gUse) ops.push(...giftUseOps(a, gift, gUse, { by: S.user.uid, now }));
     const base = { date: paidStatus === 'pago' ? today() : a.date, apptDate: a.date, status: paidStatus, apptId: a.id, clientId: a.clientId || null, clientName: a.clientName, professionalId: a.professionalId, createdAt: now, by: S.user.uid };
     const parts = [['svc', svcDue], ['prod', prodDue], ['tip', tip]].filter(([, v]) => v > 0);
     const alloc = paidStatus === 'pago' ? allocate(parts, payLines) : parts.map(([part, amount]) => ({ part, method: 'pix', amount, installments: 1 }));
@@ -626,13 +737,14 @@ export function openCheckout(id) {
       m.close();
       const low = Object.keys(stock).map((pid) => S.products.find((x) => x.id === pid)).filter((p) => p && p.controls !== false && (Number(p.stock) - stock[p.id]) <= (Number(p.minStock) || 0));
       if (low.length) setTimeout(() => toast(`Hora de repor: ${low.map((p) => p.name).join(', ')}`, 'info', 5000), 600);
-      receiptDone({ a, paidStatus, due, lines, disc, courtesy: courtesy ? (f.creason?.value || 'Cortesia') : null, tip, depPaid, svcNet, payLines, group });
+      receiptDone({ a, paidStatus, due, lines, disc, courtesy: courtesy ? (f.creason?.value || 'Cortesia') : null, tip, depPaid, svcNet, payLines, group, cb, gUse, earn });
     } catch (err) { toast(friendlyError(err), 'err'); }
   });
 }
 
-function receiptDone({ a, paidStatus, due, lines, disc, courtesy, tip, depPaid, svcNet, payLines, group }) {
-  const text = receiptText({ clientName: a.clientName, date: a.date, items: [{ name: a.serviceName, pro: a.professionalName, value: round2(svcNet + disc) }], products: lines, discount: courtesy ? 0 : disc, courtesy, tip, deposit: depPaid, total: due, lines: payLines });
+function receiptDone({ a, paidStatus, due, lines, disc, courtesy, tip, depPaid, svcNet, payLines, group, cb = 0, gUse = 0, earn = 0 }) {
+  const bal = earn || cb ? cashbackOf(a.clientId).balance : 0;
+  const text = receiptText({ clientName: a.clientName, date: a.date, items: [{ name: a.serviceName, pro: a.professionalName, value: round2(svcNet + disc) }], products: lines, discount: courtesy ? 0 : disc, courtesy, tip, deposit: depPaid, total: due, lines: payLines, cashback: cb, gift: gUse, earned: earn, balance: bal });
   const link = a.clientPhone ? waLink(a.clientPhone, text) : null;
   const next = group[0];
   const m = modal({

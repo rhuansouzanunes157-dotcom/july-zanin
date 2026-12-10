@@ -11,6 +11,9 @@ import { MercadoPago } from './mercadopago.js';
 import { pixPayload } from './pix.js';
 import { menuStep, MENU_TEMPLATES } from './menu.js';
 import { resolvePlan } from './plans.js';
+import { Push } from './push.js';
+import { GCal } from './gcal.js';
+import { Backup } from './backup.js';
 
 // ---------------------------------------------------------------------------
 // Configuração
@@ -41,11 +44,15 @@ const log = {
   error: (...a) => console.error(new Date().toISOString(), '[erro]', ...a),
 };
 
-if (process.env.FIRESTORE_EMULATOR_HOST) initializeApp({ projectId: process.env.GCLOUD_PROJECT || 'demo-test' }); // testes locais
-else initializeApp({ credential: cert(JSON.parse(readFileSync(CFG.credentials, 'utf8'))) });
+const SA = process.env.FIRESTORE_EMULATOR_HOST ? null : JSON.parse(readFileSync(CFG.credentials, 'utf8'));
+if (!SA) initializeApp({ projectId: process.env.GCLOUD_PROJECT || 'demo-test' }); // testes locais
+else initializeApp({ credential: cert(SA) });
 const db = getFirestore();
 db.settings({ ignoreUndefinedProperties: true });
 const evo = new Evolution({ url: CFG.evoUrl, apiKey: CFG.evoKey, instance: CFG.instance, log });
+const backup = new Backup({ db, log });
+const push = new Push({ db, log, bookingUrl: CFG.bookingUrl });
+const gcal = new GCal({ db, log, credentials: SA, panelUrl: CFG.bookingUrl ? CFG.bookingUrl.replace(/agendar\.html.*$/, 'index.html') : '' });
 const mp = new MercadoPago({ token: CFG.mpToken, payerEmail: CFG.mpPayerEmail, log, base: CFG.mpBase });
 
 // ---------------------------------------------------------------------------
@@ -126,6 +133,7 @@ function watch() {
     }
     S.ready = true;
   }, (e) => log.error('appointments', e.message));
+  db.collection('gcalLinks').onSnapshot((snap) => { S.gcalLinks = new Map(snap.docs.map((d) => [d.id, d.data()])); }, (e) => log.error('gcalLinks', e.message));
   db.collection('staffPrivate').onSnapshot((snap) => { S.staff = new Map(snap.docs.map((d) => [d.id, d.data()])); }, (e) => log.error('staffPrivate', e.message));
   db.collection('clients').onSnapshot((snap) => {
     S.clients = new Map(snap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
@@ -141,6 +149,9 @@ function watch() {
   db.collection('proofs').where('status', 'in', ['aprovado', 'recusado']).onSnapshot((snap) => {
     for (const ch of snap.docChanges()) if (ch.type !== 'removed' && !ch.doc.data().notified) proofDecided(ch.doc).catch((e) => log.error('comprovante decidido', e.message));
   }, (e) => log.error('proofs', e.message));
+  db.collection('proofs').where('status', '==', 'pendente').onSnapshot((snap) => {
+    for (const ch of snap.docChanges()) if (ch.type === 'added') proofPushed(ch.doc).catch((e) => log.error('push comprovante', e.message));
+  }, (e) => log.error('proofs pendentes', e.message));
   db.collection('waCommands').where('status', '==', 'pendente').onSnapshot((snap) => {
     for (const ch of snap.docChanges()) if (ch.type === 'added') handleCommand(ch.doc).catch((e) => log.error('cmd', e.message));
   }, (e) => log.error('waCommands', e.message));
@@ -234,6 +245,31 @@ async function markAndSend(a, flag, msg) {
   if (!ok) return;
   a.reminders = { ...(a.reminders || {}), [flag]: Date.now() };
   if (msg) await queueMsg({ apptId: a.id, clientId: a.clientId || null, ...msg });
+}
+
+// Notificações no aparelho da equipe (independe do WhatsApp estar ligado)
+async function pushTick() {
+  if (!S.ready || !S.installedAt || !push.ready || !PLAN.has('push')) return;
+  const now = Date.now();
+  for (const a of S.appts.values()) {
+    const r = a.reminders || {}; const at = apptTime(a);
+    try {
+      if (a.origin === 'online' && ['agendado', 'confirmado', 'aguardando_sinal'].includes(a.status) && !r.pushNew && (a.createdAt || 0) >= S.installedAt && now - (a.createdAt || 0) < 6 * 3600000 && at > now && !companion(a)) {
+        await markAndSend(a, 'pushNew', null);
+        await push.notify('novo', { proId: a.professionalId, tag: `ap_${a.id}`, title: `Novo agendamento: ${firstName(a.clientName)}`, body: `${a.serviceName} com ${firstName(a.professionalName)} · ${fmtDate(a.date)} às ${a.start}${a.status === 'aguardando_sinal' ? ' (aguardando sinal)' : ''}` });
+      }
+      if (a.status === 'cancelado' && a.cancelledBy === 'cliente' && !r.pushCancel && (a.cancelledAt || 0) >= S.installedAt && at > now) {
+        await markAndSend(a, 'pushCancel', null);
+        await push.notify('cancel', { proId: a.professionalId, tag: `ap_${a.id}`, title: `Cancelou: ${firstName(a.clientName)}`, body: `${a.serviceName} · ${fmtDate(a.date)} às ${a.start}. O horário ficou livre.` });
+      }
+    } catch (e) { log.error('push', a.id, e.message); }
+  }
+}
+async function proofPushed(doc) {
+  const p = doc.data();
+  if (p.pushed || !push.ready || !PLAN.has('push') || (p.createdAt || 0) < (S.installedAt || 0)) return;
+  const ok = await db.runTransaction(async (tx) => { const d = await tx.get(doc.ref); if (!d.exists || d.data().pushed) return false; tx.update(doc.ref, { pushed: Date.now() }); return true; });
+  if (ok) await push.notify('proof', { tag: `pf_${doc.id}`, title: 'Comprovante de Pix para conferir', body: `${p.clientName || 'Cliente'}${p.serviceName ? ` · ${p.serviceName}` : ''}. Confira no banco antes de aprovar.` });
 }
 
 async function automations() {
@@ -800,6 +836,14 @@ async function onProof(phone, m, media) {
   const name = clientNameOf(phone, m.pushName) || a?.clientName || m.pushName || '';
   if (!a) {
     // sem horário aguardando sinal: não é comprovante de agendamento; segue o fluxo normal se tiver legenda
+    // comprovante de vale-presente pedido pelo link: avisa que recebeu (a July confirma em Vales)
+    const gifts = await db.collection('giftCards').where('status', '==', 'aguardando').where('fromPhone', '==', phoneKey(phone)).get().catch(() => null);
+    if (gifts && !gifts.empty) {
+      const g = gifts.docs[0];
+      await queueMsg({ to: phoneKey(phone), name, kind: 'giftProof', text: `Recebemos seu comprovante do vale-presente ${g.id.replace(/(.{4})(?=.)/g, '$1-')}, ${firstName(name)}! 💕 Assim que o salão conferir o Pix, o vale é liberado e você recebe aqui.` });
+      if (PLAN.has('push')) await push.notify('proof', { tag: `gc_${g.id}`, title: 'Comprovante de vale-presente', body: `${g.data().fromName} · ${Number(g.data().value).toFixed(2).replace('.', ',')}. Confira o Pix e libere em Vales.` }).catch(() => {});
+      return;
+    }
     if (media.caption) return onIncoming(phone, media.caption, m.pushName);
     await queueMsg({ to: phoneKey(phone), name, kind: 'proofNoBooking', text: render(tplOf('proofNoBooking'), { nome: firstName(name) }) });
     return;
@@ -899,6 +943,16 @@ async function main() {
   S.installedAt = st.installedAt || Date.now();
   if (!st.installedAt) await waStatusRef.set({ installedAt: S.installedAt }, { merge: true });
   watch();
+  push.start().catch((e) => log.error('push', e.message));
+  gcal.start().catch((e) => log.error('gcal', e.message));
+  backup.start();
+  setInterval(() => backup.tick(PLAN.has('backup')).catch((e) => log.error('backup', e.message)), 10 * 60000);
+  setTimeout(() => backup.tick(PLAN.has('backup')).catch((e) => log.error('backup', e.message)), 60000);
+  const gcalTick = () => { if (S.ready && PLAN.has('gcal')) return gcal.tick([...S.appts.values()], (pid) => S.gcalLinks?.get(pid)?.calendarId || '', S.salon?.name || '', ymd()); };
+  setInterval(() => gcalTick()?.catch((e) => log.error('gcal', e.message)), 60000);
+  setTimeout(() => gcalTick()?.catch(() => {}), 14000);
+  setInterval(() => pushTick().catch((e) => log.error('push', e.message)), 30000);
+  setTimeout(() => pushTick().catch(() => {}), 12000);
   for (let i = 0; i < 20; i++) { try { await ensureInstance(); break; } catch (e) { log.warn('aguardando Evolution API…', e.message); await sleep(5000); } }
   await refreshStatus();
   setInterval(() => refreshStatus().catch((e) => log.error('heartbeat', e.message)), 60000);

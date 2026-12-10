@@ -15,6 +15,7 @@ const closeModals = async () => { await page.evaluate(() => document.querySelect
 await page.goto(base + '/index.html');
 await page.click('[data-demo="july@demo.com"]');
 await page.waitForSelector('.kpis');
+await page.evaluate(() => import('./assets/js/app.js').then((m) => m.S.db.update('settings', 'salon', { loyalty: { on: false } }))); await page.waitForTimeout(300); // valores sem cashback (o cashback tem teste próprio em v32.mjs)
 await page.waitForTimeout(1200);
 
 // 1) ficha online anexada sozinha

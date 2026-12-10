@@ -14,6 +14,8 @@ import { freeStarts, freeAt, lockCreateOps, lockIdsFor, roundDuration, hoursFor 
 import { depositFor, pixPayload } from './pix.js';
 import { qrSvg } from './qr.js';
 import { anamnesisFields, bindAnamnesis, readAnamnesis } from './anamnese.js';
+import { lightbox } from './lightbox.js';
+import { multiUnit, unitsOf, proInUnit } from './units.js';
 
 
 const S = { db: null, salon: DEFAULT_SALON, pros: [], services: [], step: 'servico', cart: [], picks: {}, chain: null, date: null, time: null, slots: {}, view: 'novo', result: null, plan: resolvePlan(null, DEFAULT_PLAN) };
@@ -33,7 +35,7 @@ async function boot() {
   const changed = (k, v) => { const j = JSON.stringify(v); if (sig[k] === j) return false; sig[k] = j; return true; };
   let pending = false;
   const soft = () => {
-    const typing = (S.view === 'novo' && (S.step === 'dados' || S.step === 'ok')) || ['ficha', 'espera', 'meus'].includes(S.view);
+    const typing = (S.view === 'novo' && (S.step === 'dados' || S.step === 'ok')) || ['ficha', 'espera', 'meus', 'vale'].includes(S.view);
     if (typing && document.getElementById('stage')?.children.length) { pending = true; return; }
     if (pending || true) { pending = false; clearTimeout(soft.t); soft.t = setTimeout(render, 30); }
   };
@@ -41,13 +43,18 @@ async function boot() {
   db.watchDoc('settings', 'salon', (d) => { const v = { ...DEFAULT_SALON, ...(d || {}) }; if (!changed('salon', v)) return; S.salon = v; document.title = `Agendar — ${S.salon.name}`; soft(); });
   db.watch('professionals', {}, (l) => { const v = l.filter((p) => p.active !== false && p.bookable !== false); if (!changed('pros', v)) return; S.pros = v; soft(); });
   db.watch('services', {}, (l) => { const v = l.filter((s) => s.active !== false && s.online !== false); if (!changed('svcs', v)) return; S.services = v; soft(); });
+  db.watch('gallery', {}, (l) => { if (!changed('gal', l.map((g) => g.id))) return; S.gallery = sortBy(l, '-order'); soft(); }, () => {});
+  // links prontos (Instagram, WhatsApp): ?p=profissional e/ou ?s=serviço já chegam escolhidos
+  { const q = new URLSearchParams(location.search); S.link = { p: q.get('p') || '', s: q.get('s') || '' }; }
   if (location.hash === '#meus' || location.hash.startsWith('#h=')) S.view = 'meus';
   if (location.hash === '#ficha') S.view = 'ficha';
-  window.addEventListener('hashchange', () => { const h = location.hash; if (h === '#ficha' || h === '#meus') { S.view = h.slice(1); render(); } else if (h.startsWith('#h=')) { S.view = 'meus'; render(); } });
+  if (location.hash.startsWith('#vale')) S.view = 'vale';
+  window.addEventListener('hashchange', () => { const h = location.hash; if (h.startsWith('#vale')) { S.view = 'vale'; render(); } else if (h === '#ficha' || h === '#meus') { S.view = h.slice(1); render(); } else if (h.startsWith('#h=')) { S.view = 'meus'; render(); } });
 }
 
 // ---------------------------------------------------------------------------
-function prosFor(svc) { return sortBy(S.pros.filter((p) => (svc?.professionalIds || []).includes(p.id)), 'order', 'name'); }
+function prosFor(svc) { return sortBy(S.pros.filter((p) => (svc?.professionalIds || []).includes(p.id) && proInUnit(p, S.unit)), 'order', 'name'); }
+const unitsOn = () => multiUnit(S.salon, (m) => S.plan.has(m));
 function windowDays() { const n = Math.min(Number(S.salon.maxDaysAhead) || 60, 120); return Array.from({ length: n + 1 }, (_, i) => addDays(today(), i)); }
 
 async function loadSlots(from, to) {
@@ -168,10 +175,12 @@ function render() {
   if (S.view === 'meus') return renderMine();
   if (S.view === 'ficha') return renderIntake();
   if (S.view === 'espera') return renderWaitlist();
+  if (S.view === 'vale') return renderGift();
   if (s.publicBookingOn === false || !S.plan.has('online')) {
     stage().innerHTML = `<div class="bk-card closed">${icon('calendar', 34)}<h2 class="mt-s">Agendamento online pausado</h2><p class="muted mt-s">Fale com a gente pelo WhatsApp para marcar seu horário.</p>${s.phone ? `<a class="btn btn-wa mt" href="${waLink(s.phone, 'Olá! Gostaria de agendar um horário.')}" target="_blank">${icon('whatsapp', 16)} Chamar no WhatsApp</a>` : ''}</div>`;
     return;
   }
+  applyLink();
   ({ servico: stepService, profissional: stepPro, horario: stepTime, dados: stepData, ok: stepDone })[S.step]();
   if (S.view === 'novo' && S.step !== 'ok') stopWatch();
   drawSide();
@@ -219,6 +228,8 @@ function drawSide() {
 const stage = () => document.getElementById('stage');
 function go(step) {
   if (step !== 'servico' && !S.cart.length) step = 'servico';
+  // veio pelo link da profissional e ela faz tudo que foi escolhido: pula para os horários
+  if (step === 'profissional' && S.step === 'servico' && S.link?.pro && cart().every((x) => S.picks[x.id] === S.link.pro.id)) step = 'horario';
   S.step = step; render();
   const top = document.querySelector('.bk-main'); const y = top ? top.getBoundingClientRect().top + window.scrollY - 70 : 0;
   window.scrollTo({ top: Math.max(0, Math.min(window.scrollY, y)), behavior: 'smooth' });
@@ -227,22 +238,57 @@ function go(step) {
 // ---------------------------------------------------------------------------
 // 1. Serviços (pode escolher vários)
 // ---------------------------------------------------------------------------
+function applyLink() {
+  const L = S.link; if (!L || L.done || !S.services.length || !S.pros.length) return;
+  L.done = true;
+  const pro = L.p && proById(L.p); const svc = L.s && S.services.find((x) => x.id === L.s);
+  L.pro = pro || null;
+  if (svc && prosFor(svc).length) {
+    S.cart = [svc.id];
+    if (pro && (svc.professionalIds || []).includes(pro.id)) { S.picks[svc.id] = pro.id; S.step = 'horario'; } else S.step = 'profissional';
+  }
+}
+const galleryFor = (proIds) => S.plan.has('galeria') ? (S.gallery || []).filter((g) => !proIds || proIds.includes(g.professionalId)).map((g) => ({ ...g, proName: firstName(proById(g.professionalId)?.name || '') })).filter((g) => g.proName) : [];
+function galleryStrip(list, title) {
+  if (!list.length) return '';
+  return `<section class="gal-strip"><div class="gal-h"><h3>${icon('image', 17)} ${esc(title)}</h3><span>${list.length} foto${list.length > 1 ? 's' : ''}</span></div>
+    <div class="gal-row">${list.slice(0, 24).map((g, i) => `<button class="gal-th" data-gi="${i}" aria-label="Ver foto${g.caption ? `: ${esc(g.caption)}` : ''}"><img src="${g.thumb}" alt="" loading="lazy"><span>${esc(g.proName)}</span></button>`).join('')}</div></section>`;
+}
+function bindGallery(list) { stage().querySelectorAll('[data-gi]').forEach((b) => b.onclick = () => lightbox(list.slice(0, 24), Number(b.dataset.gi), S.db)); }
+function stepUnit() {
+  const us = unitsOf(S.salon).filter((u) => S.pros.some((p) => proInUnit(p, u.id)));
+  stage().innerHTML = `<div class="bk-card step-in"><div class="bk-h"><h2>Em qual unidade?</h2><p>Escolha onde você quer ser atendida.</p></div>
+    <div class="unit-list">${us.map((u) => `<button class="opt unit-opt" data-unit="${u.id}">${icon('map', 22)}<div class="grow"><b>${esc(u.name)}</b>${u.address ? `<span>${esc(u.address)}</span>` : ''}</div>${icon('chevR', 18)}</button>`).join('')}</div></div>`;
+  stage().querySelectorAll('[data-unit]').forEach((b) => b.onclick = () => { S.unit = b.dataset.unit; setCart([]); render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+}
 function stepService() {
-  const svcs = S.services.filter((s) => prosFor(s).length);
+  if (unitsOn() && !S.unit) { if (S.link?.pro?.unitId) S.unit = S.link.pro.unitId; else return stepUnit(); }
+  const unit = unitsOn() ? unitsOf(S.salon).find((u) => u.id === S.unit) : null;
+  const lp = S.link?.pro && S.cart.length === 0 ? S.link.pro : null;
+  const svcs = S.services.filter((s) => prosFor(s).length && (!lp || (s.professionalIds || []).includes(lp.id)));
   const groups = [...groupBy(sortBy(svcs, 'category', 'order', 'name'), (s) => s.category || 'Serviços')];
   stage().innerHTML = `<div class="bk-card step-in">
     <div class="bk-h"><h2>Quais serviços você quer?</h2><p>Toque para escolher. Pode marcar mais de um, que a gente organiza os horários em sequência.</p></div>
+    ${unit ? `<div class="link-pro">${icon('map', 22)}<div class="grow"><b>Unidade ${esc(unit.name)}</b>${unit.address ? `<small>${esc(unit.address)}</small>` : ''}</div><button class="link-btn" id="unit-chg">Trocar</button></div>` : ''}
+    ${lp ? `<div class="link-pro">${proAvatar(lp, 40)}<div class="grow"><b>Agendando com ${esc(firstName(lp.name))}</b><small>${esc(lp.title || '')}</small></div><button class="link-btn" id="lp-all">Ver todas</button></div>` : ''}
+    ${giftSellOn() ? `<button class="gift-banner" id="gift-go">${icon('gift', 20)}<span><b>Vale-presente</b><small>Presenteie quem você ama com um momento de beleza</small></span>${icon('chevR', 16)}</button>` : ''}
     ${svcs.length > 6 ? `<div class="search">${icon('search', 18)}<input id="q" type="search" placeholder="Buscar serviço" autocomplete="off" aria-label="Buscar serviço"></div>` : ''}
     ${groups.length > 1 ? `<div class="cats" id="cats">${groups.map(([cat], i) => `<button data-cat="${i}" class="${i === 0 ? 'on' : ''}">${esc(cat)}</button>`).join('')}</div>` : ''}
     <div id="svc-list">${svcs.length ? groups.map(([cat, list], i) => `<section class="svc-sec" id="cat-${i}"><h3 class="cat-title">${esc(cat)}<span>${list.length}</span></h3>${list.map((s) => { const on = S.cart.includes(s.id); return `<button class="svc ${on ? 'sel' : ''}" data-svc="${s.id}" aria-pressed="${on}" data-name="${esc(norm(s.name + ' ' + (s.category || '')))}">
       <div class="grow"><b>${esc(s.name)}</b>${s.description ? `<p>${esc(s.description)}</p>` : ''}<span class="meta"><span>${icon('clock', 13)} ${fmtDuration(s.duration)}</span>${depositInfo([s]) ? `<span>${icon('pix', 13)} sinal ${money(depositInfo([s]).amount)}</span>` : ''}${needsIntake([s]) ? `<span>${icon('clipboard', 13)} pede ficha</span>` : ''}</span></div>
       <div class="price">${s.priceFrom ? '<small>a partir de</small>' : ''}${money(s.price)}</div><span class="add" aria-hidden="true">${icon(on ? 'check' : 'plus', 18)}</span></button>`; }).join('')}</section>`).join('') : '<p class="muted center">Nenhum serviço disponível online no momento.</p>'}
-      <p class="muted center hidden" id="none">Nenhum serviço encontrado.</p></div></div>`;
+      <p class="muted center hidden" id="none">Nenhum serviço encontrado.</p></div></div>
+    ${galleryStrip(galleryFor(lp ? [lp.id] : null), lp ? `Trabalhos de ${firstName(lp.name)}` : 'Nossos trabalhos')}`;
+  bindGallery(galleryFor(lp ? [lp.id] : null));
+  stage().querySelector('#lp-all')?.addEventListener('click', () => { S.link.pro = null; stepService(); });
+  stage().querySelector('#unit-chg')?.addEventListener('click', () => { S.unit = null; setCart([]); render(); });
   if (!S._fxSvc) { S._fxSvc = true; stagger(stage(), '.svc', { step: 28, max: 16 }); }
+  stage().querySelector('#gift-go')?.addEventListener('click', () => { history.replaceState(null, '', '#vale'); S.view = 'vale'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
   stage().querySelectorAll('[data-svc]').forEach((b) => b.onclick = (ev) => {
     ripple(b, ev); b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop');
     const id = b.dataset.svc; const on = !S.cart.includes(id);
     setCart(on ? [...S.cart, id] : S.cart.filter((x) => x !== id));
+    if (on && lp) S.picks[id] = lp.id;
     b.classList.toggle('sel', on); b.setAttribute('aria-pressed', on); b.querySelector('.add').innerHTML = icon(on ? 'check' : 'plus', 18);
     drawSide();
     const bar = document.getElementById('bar'); if (bar && on) { bar.classList.remove('pulse'); void bar.offsetWidth; bar.classList.add('pulse'); }
@@ -292,8 +338,10 @@ async function stepProSingle(svc) {
     <div class="bk-h"><h2>Com quem você quer agendar?</h2><p>${esc(svc.name)} · ${fmtDuration(svc.duration)}</p></div>
     <div class="pros">
       ${any ? `<button class="pro any-card ${cur === 'any' ? 'sel' : ''}" data-pro="any">${proAvatar(null, 64)}<b>Qualquer profissional</b><small>Mais horários disponíveis</small><span class="next" data-next="any"><span class="sk"></span></span></button>` : ''}
-      ${pros.map((p) => `<button class="pro ${cur === p.id ? 'sel' : ''}" data-pro="${p.id}">${proAvatar(p, 64)}<b>${esc(p.name)}</b><small>${esc(p.title || '')}</small><span class="next" data-next="${p.id}"><span class="sk"></span></span></button>`).join('')}
-    </div></div>`;
+      ${pros.map((p) => `<button class="pro ${cur === p.id ? 'sel' : ''}" data-pro="${p.id}">${proAvatar(p, 64)}<b>${esc(p.name)}</b><small>${esc(p.title || '')}</small>${galleryFor([p.id]).length ? `<em class="pro-gal">${icon('image', 12)} ${galleryFor([p.id]).length} trabalhos</em>` : ''}<span class="next" data-next="${p.id}"><span class="sk"></span></span></button>`).join('')}
+    </div></div>
+    ${galleryStrip(galleryFor(pros.map((p) => p.id)), 'Trabalhos de quem faz este serviço')}`;
+  bindGallery(galleryFor(pros.map((p) => p.id)));
   stage().querySelectorAll('[data-goto]').forEach((b) => b.onclick = () => go(b.dataset.goto));
   stage().querySelectorAll('[data-pro]').forEach((b) => b.onclick = () => {
     if (S.picks[svc.id] !== b.dataset.pro) resetWhen();
@@ -441,8 +489,11 @@ function stepData() {
     if (!phoneValid(f.phone.value)) { more.hidden = true; who.innerHTML = ''; S.known = null; lastKey = ''; return; }
     const key = phoneKey(f.phone.value); if (key === lastKey) return; lastKey = key;
     who.innerHTML = '<div class="spinner sm"></div>';
-    let prof = null; try { prof = await S.db.get('clientIndex', key); } catch {}
+    let prof = null, blk = null;
+    try { [prof, blk] = await Promise.all([S.db.get('clientIndex', key).catch(() => null), S.db.get('blockedPhones', key).catch(() => null)]); } catch {}
     if (phoneKey(f.phone.value) !== key) return;
+    S.blockedPhone = blk ? key : null;
+    if (blk) { showBlocked(who, more); return; }
     S.known = prof && prof.first ? prof : null;
     if (S.known) {
       who.innerHTML = `<div class="known">${icon('heart', 18)}<div class="grow"><b>Olá, ${esc(S.known.first)}${S.known.initial ? ` ${esc(S.known.initial)}.` : ''}! 💕</b><span>Que bom te ver de novo. É só confirmar.</span></div><button type="button" class="btn btn-link btn-sm" id="not-me">Não sou eu</button></div>`;
@@ -458,11 +509,21 @@ function stepData() {
   setTimeout(() => { if (window.innerWidth > 700) f.phone.focus(); }, 80);
 }
 
+// Cliente bloqueada: não agenda online, fala com o salão.
+function showBlocked(who, more) {
+  more.hidden = true;
+  const wa = S.salon.phone ? `https://wa.me/${String(S.salon.phone).replace(/\D/g, '')}?text=${encodeURIComponent('Olá! Quero marcar um horário.')}` : '';
+  who.innerHTML = `<div class="alert warn blocked-box">${icon('whatsapp', 20)}<div class="grow"><b>Para este número, o agendamento é feito direto com o salão.</b><span class="small" style="display:block">Fale com a gente no WhatsApp que encontramos o melhor horário para você. 💕</span>${wa ? `<a class="btn btn-wa btn-sm mt-s" href="${wa}" target="_blank" rel="noopener">${icon('whatsapp', 16)} Falar com o salão</a>` : ''}</div></div>`;
+  stage().querySelector('#intake').innerHTML = '';
+}
+
 async function submit(f) {
   const err = document.getElementById('err');
   err.textContent = '';
   if (!phoneValid(f.phone.value)) { err.textContent = 'WhatsApp inválido. Confira o DDD e o número (celular começa com 9).'; f.phone.focus(); return; }
   const phone = phoneKey(f.phone.value);
+  const blk = S.blockedPhone === phone || await S.db.get('blockedPhones', phone).catch(() => null);
+  if (blk) { err.textContent = 'Para este número, o agendamento é feito direto com o salão pelo WhatsApp.'; return; }
   const known = S.known && !f.querySelector('#more:not([hidden])') ? S.known : null;
   let name;
   if (known) name = known.name || `${known.first}${known.initial ? ` ${known.initial}.` : ''}`;
@@ -806,3 +867,95 @@ function renderMineAsk() {
 registerSW();
 boot().catch((e) => { console.error(e); root().innerHTML = `<div class="center-screen"><div class="alert err">${icon('alert')} Não foi possível carregar. Verifique sua conexão e tente de novo.</div></div>`; });
 export { DOW, roundDuration };
+
+// ---------------------------------------------------------------------------
+// Vale-presente (público): compra com Pix manual; o salão confirma o pagamento no painel
+// ---------------------------------------------------------------------------
+const GIFT_ALPH = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const giftCfgP = () => ({ on: false, online: true, values: [50, 100, 150, 200], custom: true, min: 30, max: 1000, days: 180, ...(S.salon.gift || {}) });
+function giftSellOn() { const g = giftCfgP(); return S.plan.has('vales') && g.on && g.online && !!S.salon.deposit?.pixKey; }
+const fmtGift = (c) => String(c || '').replace(/(.{4})(?=.)/g, '$1-');
+function renderGift() {
+  stopWatch();
+  const code = (location.hash.match(/^#vale=([A-Za-z0-9-]+)/) || [])[1];
+  if (code) return renderGiftView(code.toUpperCase().replace(/[^A-Z0-9]/g, ''));
+  const g = giftCfgP();
+  const back = () => { history.replaceState(null, '', '#'); S.view = 'novo'; render(); };
+  if (!giftSellOn()) {
+    stage().innerHTML = `<div class="bk-card center"><button class="back" data-back>${icon('chevL', 16)} Voltar</button>${icon('gift', 34)}<h2 class="mt-s">Vale-presente</h2><p class="muted mt-s">No momento a venda pelo site está pausada. Fale com a gente pelo WhatsApp.</p>${S.salon.phone ? `<a class="btn btn-wa mt" href="${waLink(S.salon.phone, 'Olá! Quero comprar um vale-presente.')}" target="_blank" rel="noopener">${icon('whatsapp', 16)} Chamar no WhatsApp</a>` : ''}</div>`;
+    stage().querySelector('[data-back]').onclick = back;
+    return;
+  }
+  const vals = (g.values || []).filter((v) => v >= g.min && v <= g.max);
+  stage().innerHTML = `<div class="bk-card step-in">
+    <button class="back" data-back>${icon('chevL', 16)} Voltar</button>
+    <div class="bk-h"><h2>Vale-presente</h2><p>Escolha o valor, escreva uma mensagem e pague no Pix. Você recebe o código para entregar a quem vai ganhar. 🎁</p></div>
+    <form id="gf" class="stack" novalidate>
+      <div class="field"><span>Valor</span><div class="slot-pick gift-vals" id="gv">${vals.map((v, i) => `<button type="button" data-v="${v}" class="${i === Math.min(1, vals.length - 1) ? 'on' : ''}">${money(v)}</button>`).join('')}${g.custom ? '<button type="button" data-v="outro">Outro valor</button>' : ''}</div></div>
+      <label class="field ${vals.length ? 'hidden' : ''}" id="gvo"><span>Valor (de ${money(g.min)} a ${money(g.max)})</span><input name="value" inputmode="decimal" placeholder="Ex.: 120"></label>
+      <label class="field"><span>Para quem é <span class="muted">(opcional)</span></span><input name="to" maxlength="80" placeholder="Nome de quem vai ganhar"></label>
+      <label class="field"><span>Mensagem <span class="muted">(opcional)</span></span><textarea name="msg" rows="2" maxlength="300" placeholder="Ex.: Feliz aniversário! Você merece 💕"></textarea></label>
+      <label class="field"><span>Seu nome completo</span><input name="name" autocomplete="name"></label>
+      <label class="field"><span>Seu WhatsApp</span><input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="(11) 99999-9999"></label>
+      <p class="tiny muted">Válido por ${g.days} dias depois da compra. O vale é liberado quando o salão confirmar o Pix.</p>
+      <p class="err-text" id="err"></p>
+      <button class="btn btn-primary btn-lg" id="ggo" type="button">${icon('pix', 18)} Continuar para o Pix</button>
+    </form></div>`;
+  const f = stage().querySelector('#gf');
+  maskPhoneInput(f.phone);
+  stage().querySelector('[data-back]').onclick = back;
+  let val = vals.length ? vals[Math.min(1, vals.length - 1)] : null;
+  stage().querySelectorAll('#gv [data-v]').forEach((b) => b.onclick = () => {
+    stage().querySelectorAll('#gv [data-v]').forEach((x) => x.classList.toggle('on', x === b));
+    const other = b.dataset.v === 'outro'; stage().querySelector('#gvo').classList.toggle('hidden', !other);
+    val = other ? null : Number(b.dataset.v); if (other) f.value.focus();
+  });
+  stage().querySelector('#ggo').onclick = (e) => busy(e.currentTarget, async () => {
+    const err = stage().querySelector('#err'); err.textContent = '';
+    const value = Math.round((val ?? Number(String(f.value.value).replace(/\./g, '').replace(',', '.'))) * 100) / 100;
+    if (!(value >= g.min && value <= g.max)) { err.textContent = `Escolha um valor entre ${money(g.min)} e ${money(g.max)}.`; return; }
+    const prob = nameProblem(f.name.value); if (prob) { err.textContent = prob; return; }
+    if (!phoneValid(f.phone.value)) { err.textContent = 'WhatsApp inválido. Use DDD + número.'; return; }
+    let id = ''; const rnd = crypto.getRandomValues(new Uint8Array(8)); for (const b of rnd) id += GIFT_ALPH[b % GIFT_ALPH.length];
+    const data = { value, balance: value, status: 'aguardando', origin: 'online', fromName: nameClean(f.name.value), fromPhone: phoneKey(f.phone.value), createdAt: Date.now(), expiresAt: addDays(today(), g.days) };
+    if (f.to.value.trim()) data.toName = f.to.value.trim().slice(0, 80);
+    if (f.msg.value.trim()) data.message = f.msg.value.trim().slice(0, 300);
+    try {
+      await S.db.set('giftCards', id, data);
+      history.replaceState(null, '', `#vale=${id}`);
+      renderGiftView(id, { ...data, id }, true);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (e2) { err.textContent = 'Não foi possível gerar o vale: ' + friendlyError(e2); }
+  });
+}
+async function renderGiftView(id, given, fresh = false) {
+  stage().innerHTML = '<div class="bk-card center"><div class="spinner" style="margin:30px auto"></div></div>';
+  const g = given || await S.db.get('giftCards', id).catch(() => null);
+  const back = () => { history.replaceState(null, '', '#'); S.view = 'novo'; S.step = 'servico'; render(); };
+  if (!g) { stage().innerHTML = `<div class="bk-card center">${icon('gift', 34)}<h2 class="mt-s">Vale não encontrado</h2><p class="muted mt-s">Confira o código com quem te deu o presente.</p><button class="btn btn-soft mt" id="back2">Ir para o agendamento</button></div>`; stage().querySelector('#back2').onclick = back; return; }
+  const cfg = S.salon.deposit || {};
+  const st = g.status === 'aguardando' ? 'aguardando' : g.status === 'cancelado' ? 'cancelado' : Number(g.balance) <= 0 ? 'usado' : g.expiresAt && g.expiresAt < today() ? 'vencido' : 'ativo';
+  const label = { aguardando: 'Aguardando confirmação do Pix', ativo: 'Pronto para usar', usado: 'Já utilizado', vencido: 'Vencido', cancelado: 'Cancelado' }[st];
+  stage().innerHTML = `<div class="bk-card step-in">
+    <div class="gift-big"><div class="small">${esc(S.salon.name || '')} · Vale-presente</div><b>${money(g.value)}</b><div class="gift-code">${esc(fmtGift(id))}</div>${g.toName ? `<div class="small">Para ${esc(g.toName)}</div>` : ''}${g.message ? `<div class="gift-msg">“${esc(g.message)}”</div>` : ''}</div>
+    <div class="row between mt"><span class="badge ${st === 'ativo' ? 'ok' : st === 'aguardando' ? 'warn' : 'err'}">${label}</span>${st === 'ativo' && Number(g.balance) < Number(g.value) ? `<b>Saldo ${money(g.balance)}</b>` : ''}</div>
+    ${g.expiresAt ? `<p class="small muted mt-s">Válido até ${fmtDate(g.expiresAt)}. Para usar: agende o horário e mostre este código no salão.</p>` : ''}
+    ${st === 'aguardando' ? `<div id="pix-box" class="pix-box mt"></div>
+      <div class="pay-steps mt"><div><b>1</b> Pague o Pix acima</div><div><b>2</b> Mande o comprovante no WhatsApp do salão</div><div><b>3</b> O salão confere e libera o vale</div></div>
+      ${S.salon.phone ? `<a class="btn btn-wa btn-block mt-s" target="_blank" rel="noopener" href="${waLink(S.salon.phone, `Olá! Segue o comprovante do Pix do vale-presente de ${money(g.value)}. Código ${fmtGift(id)}`)}">${icon('whatsapp', 16)} Enviar comprovante no WhatsApp</a>` : ''}
+      <p class="tiny muted mt-s">Guarde este link: ${fresh ? 'é por ele que você acompanha e mostra o vale.' : 'ele mostra o vale atualizado.'}</p>
+      <button class="btn btn-soft btn-block mt-s" id="gcopy">${icon('copy', 16)} Copiar link do vale</button>` : `<button class="btn btn-primary btn-block mt" id="back3">${icon('calendar', 16)} Agendar um horário</button>
+      <button class="btn btn-soft btn-block mt-s" id="gcopy">${icon('copy', 16)} Copiar link do vale</button>`}
+  </div>`;
+  stage().querySelector('#gcopy')?.addEventListener('click', () => copyText(`${bookingUrl()}#vale=${id}`, 'Link copiado!'));
+  stage().querySelector('#back3')?.addEventListener('click', back);
+  if (st === 'aguardando') {
+    try {
+      const code = pixPayload({ key: cfg.pixKey, name: cfg.pixName || S.salon.name, city: cfg.pixCity || 'Brasil', amount: g.value, txid: 'VP' + id });
+      stage().querySelector('#pix-box').innerHTML = `<div class="qr">${qrSvg(code, { size: 220 })}</div><div class="pix-code"><code>${esc(code)}</code></div>
+        <button class="btn btn-primary btn-block mt-s" id="copy">${icon('copy', 16)} Copiar código Pix</button>`;
+      stage().querySelector('#copy').onclick = () => copyText(code, 'Código Pix copiado!');
+    } catch { stage().querySelector('#pix-box').innerHTML = `<div class="alert err">${icon('alert')} Pix indisponível. Fale com o salão.</div>`; }
+    if (fresh) confetti();
+  }
+}

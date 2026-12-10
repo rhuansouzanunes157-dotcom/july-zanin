@@ -275,6 +275,93 @@ await t('C3 fim que não bate com a duração é recusado', assertFails(booking(
 await t('C3 data muito distante é recusada', assertFails(booking(pub, 'c3e', { date: '2029-06-14', start: '09:00' })));
 await t('C3 dia normal continua funcionando', assertSucceeds(booking(pub, 'c3f', { date: '2027-06-14', start: '09:00' })));
 
+console.log('v3.2: clientes bloqueadas');
+await t('bloqueio: recepção bloqueia um telefone', assertSucceeds(setDoc(doc(rec, 'blockedPhones/5511955550001'), { at: Date.now() })));
+await t('bloqueio: só guarda a data (sem motivo exposto)', assertFails(setDoc(doc(rec, 'blockedPhones/5511955550002'), { at: Date.now(), reason: 'faltou' })));
+await t('bloqueio: visitante NÃO bloqueia nem desbloqueia', assertFails(setDoc(doc(pub, 'blockedPhones/5511955550003'), { at: Date.now() })));
+await t('bloqueio: visitante NÃO apaga o bloqueio', assertFails(deleteDoc(doc(pub, 'blockedPhones/5511955550001'))));
+await t('bloqueio: página pública confere um número', assertSucceeds(getDoc(doc(pub, 'blockedPhones/5511955550001'))));
+await t('bloqueio: visitante NÃO lista os bloqueados', assertFails(getDocs(collection(pub, 'blockedPhones'))));
+await t('bloqueio: número bloqueado NÃO agenda online', assertFails(booking(pub, 'bk1', { date: '2027-06-15', start: '09:00', phone: '5511955550001' })));
+await t('bloqueio: outro número agenda normal', assertSucceeds(booking(pub, 'bk2', { date: '2027-06-15', start: '10:00', phone: '5511955550009' })));
+await t('bloqueio: recepção desbloqueia', assertSucceeds(deleteDoc(doc(rec, 'blockedPhones/5511955550001'))));
+await t('bloqueio: desbloqueado volta a agendar', assertSucceeds(booking(pub, 'bk3', { date: '2027-06-15', start: '11:00', phone: '5511955550001' })));
+
+console.log('v3.2: fidelidade, vales, galeria, metas, push, Google Agenda, backup');
+await env.withSecurityRulesDisabled(async (c) => {
+  const db = c.firestore();
+  await setDoc(doc(db, 'settings/salon'), { name: 'July', publicBookingOn: true, gift: { on: true, online: true, min: 30, max: 1000 } });
+  await setDoc(doc(db, 'professionals/p_bia'), { name: 'Bia', active: true });
+});
+const gift = (o = {}) => ({ value: 100, balance: 100, status: 'aguardando', origin: 'online', fromName: 'Fernanda Rocha', fromPhone: '5511912340001', toName: 'Dona Célia', message: 'Feliz dia', createdAt: Date.now(), expiresAt: '2027-06-01', ...o });
+await t('vale: cliente pede vale pelo link', assertSucceeds(setDoc(doc(pub, 'giftCards/ABCD2345'), gift())));
+await t('vale: pelo link NÃO nasce ativo', assertFails(setDoc(doc(pub, 'giftCards/ABCD2346'), gift({ status: 'ativo' }))));
+await t('vale: pelo link NÃO nasce com saldo maior que o valor', assertFails(setDoc(doc(pub, 'giftCards/ABCD2347'), gift({ balance: 500 }))));
+await t('vale: valor acima do máximo é recusado', assertFails(setDoc(doc(pub, 'giftCards/ABCD2348'), gift({ value: 5000, balance: 5000 }))));
+await t('vale: campo extra é recusado', assertFails(setDoc(doc(pub, 'giftCards/ABCD2349'), gift({ paid: true }))));
+await t('vale: código fora do formato é recusado', assertFails(setDoc(doc(pub, 'giftCards/abc'), gift())));
+await t('vale: quem tem o código vê o vale', assertSucceeds(getDoc(doc(pub, 'giftCards/ABCD2345'))));
+await t('vale: visitante NÃO lista os vales', assertFails(getDocs(collection(pub, 'giftCards'))));
+await t('vale: visitante NÃO ativa o vale', assertFails(updateDoc(doc(pub, 'giftCards/ABCD2345'), { status: 'ativo' })));
+await t('vale: profissional sem caixa NÃO ativa', assertFails(updateDoc(doc(ana, 'giftCards/ABCD2345'), { status: 'ativo' })));
+await t('vale: recepção (caixa) confirma o Pix', assertSucceeds(updateDoc(doc(rec, 'giftCards/ABCD2345'), { status: 'ativo' })));
+await t('vale: recepção vende no balcão', assertSucceeds(setDoc(doc(rec, 'giftCards/BALC2345'), { value: 150, balance: 150, status: 'ativo', origin: 'balcao', fromName: 'Ana', createdAt: Date.now() })));
+await t('vale: balcão NÃO cria com saldo diferente do valor', assertFails(setDoc(doc(rec, 'giftCards/BALC2346'), { value: 150, balance: 300, status: 'ativo' })));
+await t('vale: uso registrado pelo caixa', assertSucceeds(setDoc(doc(rec, 'giftUses/u1'), { giftId: 'BALC2345', amount: 50, apptId: 'a_bia', at: Date.now() })));
+await t('vale: profissional NÃO registra uso', assertFails(setDoc(doc(ana, 'giftUses/u2'), { giftId: 'BALC2345', amount: 50 })));
+await t('vale: só a admin apaga um vale', assertFails(deleteDoc(doc(rec, 'giftCards/BALC2345'))));
+await env.withSecurityRulesDisabled(async (c) => { await setDoc(doc(c.firestore(), 'settings/salon'), { name: 'July', gift: { on: false } }); });
+await t('vale: com a venda online desligada, o link não cria', assertFails(setDoc(doc(pub, 'giftCards/OFFX2345'), gift())));
+
+await t('cashback: caixa lança ganho', assertSucceeds(setDoc(doc(rec, 'loyalty/cb_a_g'), { clientId: 'c1', kind: 'ganho', amount: 6, at: Date.now() })));
+await t('cashback: recepção NÃO faz ajuste manual', assertFails(setDoc(doc(rec, 'loyalty/aj1'), { clientId: 'c1', kind: 'ajuste', amount: 50 })));
+await t('cashback: admin faz ajuste', assertSucceeds(setDoc(doc(admin, 'loyalty/aj2'), { clientId: 'c1', kind: 'ajuste', amount: 50 })));
+await t('cashback: valor negativo é recusado', assertFails(setDoc(doc(rec, 'loyalty/x1'), { clientId: 'c1', kind: 'uso', amount: -5 })));
+await t('cashback: ninguém altera um lançamento', assertFails(updateDoc(doc(admin, 'loyalty/cb_a_g'), { amount: 600 })));
+await t('cashback: visitante NÃO lê saldos', assertFails(getDocs(collection(pub, 'loyalty'))));
+
+const thumb = 'data:image/webp;base64,' + 'A'.repeat(1000);
+await t('galeria: visitante vê as miniaturas', assertSucceeds(getDocs(collection(pub, 'gallery'))));
+await t('galeria: profissional põe foto própria', assertSucceeds(setDoc(doc(ana, 'gallery/g1'), { professionalId: 'p_ana', thumb, caption: 'Loiro', order: 1 })));
+await t('galeria: profissional NÃO põe foto na galeria de outra', assertFails(setDoc(doc(ana, 'gallery/g2'), { professionalId: 'p_bia', thumb, order: 1 })));
+await t('galeria: miniatura grande demais é recusada', assertFails(setDoc(doc(ana, 'gallery/g3'), { professionalId: 'p_ana', thumb: 'A'.repeat(70000), order: 1 })));
+await t('galeria: foto grande pela equipe', assertSucceeds(setDoc(doc(admin, 'galleryFull/g1'), { professionalId: 'p_ana', data: 'A'.repeat(200000) })));
+await t('galeria: foto grande acima de 400 KB é recusada', assertFails(setDoc(doc(admin, 'galleryFull/g9'), { professionalId: 'p_ana', data: 'A'.repeat(450000) })));
+await t('galeria: visitante abre uma foto grande', assertSucceeds(getDoc(doc(pub, 'galleryFull/g1'))));
+await t('galeria: visitante NÃO lista as fotos grandes', assertFails(getDocs(collection(pub, 'galleryFull'))));
+await t('galeria: visitante NÃO apaga', assertFails(deleteDoc(doc(pub, 'gallery/g1'))));
+await t('galeria: profissional apaga a própria', assertSucceeds(deleteDoc(doc(ana, 'gallery/g1'))));
+
+await t('metas: equipe logada lê', assertSucceeds(getDoc(doc(ana, 'goals/2027-06'))));
+await t('metas: visitante NÃO lê', assertFails(getDoc(doc(pub, 'goals/2027-06'))));
+await t('metas: profissional NÃO edita', assertFails(setDoc(doc(ana, 'goals/2027-06'), { salon: 1 })));
+await t('metas: admin edita', assertSucceeds(setDoc(doc(admin, 'goals/2027-06'), { salon: 30000, pros: { p_ana: 8000 } })));
+await t('metas: id fora do formato é recusado', assertFails(setDoc(doc(admin, 'goals/junho'), { salon: 1 })));
+
+const sub = { uid: 'u_ana', endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'x', auth: 'y' }, events: ['novo'] };
+await t('push: profissional inscreve o próprio aparelho', assertSucceeds(setDoc(doc(ana, 'pushSubs/s1'), sub)));
+await t('push: NÃO inscreve aparelho em nome de outra', assertFails(setDoc(doc(ana, 'pushSubs/s2'), { ...sub, uid: 'u_rec' })));
+await t('push: endereço sem https é recusado', assertFails(setDoc(doc(ana, 'pushSubs/s3'), { ...sub, endpoint: 'http://x' })));
+await t('push: outra pessoa NÃO lê a inscrição', assertFails(getDoc(doc(rec, 'pushSubs/s1'))));
+await t('push: desliga o próprio aparelho', assertSucceeds(deleteDoc(doc(ana, 'pushSubs/s1'))));
+await t('push: pede teste para si', assertSucceeds(setDoc(doc(ana, 'pushTests/t1'), { uid: 'u_ana', createdAt: Date.now() })));
+await t('push: NÃO pede teste para outra', assertFails(setDoc(doc(ana, 'pushTests/t2'), { uid: 'u_rec', createdAt: Date.now() })));
+await t('push: visitante NÃO lê a chave', assertFails(getDoc(doc(pub, 'settings/push'))));
+
+await t('gcal: profissional liga a própria agenda', assertSucceeds(setDoc(doc(ana, 'gcalLinks/p_ana'), { calendarId: 'ana@gmail.com', on: true })));
+await t('gcal: profissional NÃO mexe na agenda de outra', assertFails(setDoc(doc(ana, 'gcalLinks/p_bia'), { calendarId: 'x@gmail.com' })));
+await t('gcal: ninguém escreve a situação (só o robô)', assertFails(setDoc(doc(admin, 'gcalStatus/p_ana'), { ok: true })));
+await t('gcal: profissional pede teste da própria', assertSucceeds(setDoc(doc(ana, 'gcalTests/t1'), { proId: 'p_ana', createdAt: Date.now() })));
+await t('gcal: visitante NÃO vê os e-mails', assertFails(getDoc(doc(pub, 'gcalLinks/p_ana'))));
+
+await t('backup: admin pede backup agora', assertSucceeds(setDoc(doc(admin, 'backupCmds/b1'), { cmd: 'agora', status: 'pendente', by: 'u_admin', createdAt: Date.now() })));
+await t('backup: admin pede restauração de uma data', assertSucceeds(setDoc(doc(admin, 'backupCmds/b2'), { cmd: 'restaurar', date: '2027-06-10', status: 'pendente', by: 'u_admin', createdAt: Date.now() })));
+await t('backup: data com caracteres estranhos é recusada', assertFails(setDoc(doc(admin, 'backupCmds/b3'), { cmd: 'restaurar', date: '../../etc', status: 'pendente', by: 'u_admin' })));
+await t('backup: comando desconhecido é recusado', assertFails(setDoc(doc(admin, 'backupCmds/b4'), { cmd: 'apagar', status: 'pendente', by: 'u_admin' })));
+await t('backup: recepção NÃO restaura', assertFails(setDoc(doc(rec, 'backupCmds/b5'), { cmd: 'restaurar', date: '2027-06-10', status: 'pendente', by: 'u_rec' })));
+await t('backup: profissional NÃO vê a lista', assertFails(getDoc(doc(ana, 'settings/backup'))));
+await t('backup: admin vê a lista', assertSucceeds(getDoc(doc(admin, 'settings/backup'))));
+
 console.log(`\n${pass} ok, ${fail} falha(s)`);
 await env.cleanup();
 process.exit(fail ? 1 : 0);

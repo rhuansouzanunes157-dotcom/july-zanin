@@ -93,7 +93,7 @@ export function allocate(parts, lines) {
 export const methodsText = (lines) => lines.map((l) => `${PAY_METHODS[l.method] || l.method}${l.installments > 1 ? ` ${l.installments}x` : ''} ${money(l.amount)}`).join(' + ');
 
 /** Recibo pronto para mandar no WhatsApp da cliente. */
-export function receiptText({ clientName, date, items = [], products = [], discount = 0, tip = 0, deposit = 0, total = 0, lines = [], courtesy = null }) {
+export function receiptText({ clientName, date, items = [], products = [], discount = 0, tip = 0, deposit = 0, total = 0, lines = [], courtesy = null, cashback = 0, gift = 0, earned = 0, balance = 0 }) {
   const L = [`*${S.salon?.name || 'Salão'}* · Recibo`, `${fmtDate(date || today())}`, ''];
   for (const it of items) L.push(`• ${it.name}${it.pro ? ` (${firstName(it.pro)})` : ''}: ${money(it.value)}`);
   for (const p of products) L.push(`• ${p.name} x${p.qty}: ${money(p.price * p.qty)}`);
@@ -101,8 +101,11 @@ export function receiptText({ clientName, date, items = [], products = [], disco
   if (courtesy) L.push(`Cortesia: ${courtesy}`);
   if (tip) L.push(`Gorjeta: ${money(tip)}`);
   if (deposit) L.push(`Sinal já pago: − ${money(deposit)}`);
+  if (cashback) L.push(`Cashback usado: − ${money(cashback)}`);
+  if (gift) L.push(`Vale-presente: − ${money(gift)}`);
   L.push('', `*Total pago: ${money(total)}*`);
   if (lines.length) L.push(methodsText(lines));
+  if (earned) L.push('', `🎁 Você ganhou *${money(earned)}* de cashback para a próxima visita${balance ? ` (saldo ${money(balance)})` : ''}.`);
   L.push('', `Obrigada, ${firstName(clientName)}! 💕`);
   return L.join('\n');
 }

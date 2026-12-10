@@ -1,3 +1,6 @@
+import { unitsOf } from '../units.js';
+import { gcalOn, openGcal } from '../gcal.js';
+import { galleryOn, openGallery } from '../gallery.js';
 import { S } from '../app.js';
 import { compressImage, esc, money, today, monthStart, sum, sortBy, phoneFmt, phoneKey, phoneValid, maskPhoneInput, DOW, PRO_COLORS, fmtDate, firstName } from '../util.js';
 import { icon, empty, avatar, modal, toast, busy, confirmDialog, formData } from '../ui.js';
@@ -45,6 +48,8 @@ export default {
               <button class="btn btn-soft btn-sm" data-edit="${p.id}">${icon('edit', 15)} Editar</button>
               <button class="btn btn-ghost btn-sm" data-hours="${p.id}">${icon('clock', 15)} Horários</button>
               ${!S.plan.has('equipe') ? '' : `<button class="btn btn-ghost btn-sm" data-acc="${p.id}">${icon('lock', 15)} Acesso</button>`}
+              ${galleryOn() ? `<button class="btn btn-ghost btn-sm" data-gal="${p.id}">${icon('image', 15)} Trabalhos</button>` : ''}
+              ${gcalOn() ? `<button class="btn btn-ghost btn-sm" data-gcal="${p.id}">${icon('calendar', 15)} Google Agenda</button>` : ''}
             </div>
           </div>`;
         }).join('') || empty('Cadastre a primeira profissional.', 'team')}
@@ -54,6 +59,8 @@ export default {
       <div class="alert mt">${icon('info')}<div><b>Como funciona o acesso da equipe:</b> cada profissional pode ter login próprio. Por padrão ela vê só a própria agenda, os próprios atendimentos e comissões. Você decide o que cada uma pode ver em <b>Acesso</b>.</div></div>`;
     el.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => openProForm(app, b.dataset.edit));
     el.querySelectorAll('[data-hours]').forEach((b) => b.onclick = () => openProForm(app, b.dataset.hours, 'horarios'));
+    el.querySelectorAll('[data-gal]').forEach((b) => b.onclick = () => openGallery(b.dataset.gal));
+    el.querySelectorAll('[data-gcal]').forEach((b) => b.onclick = () => openGcal(b.dataset.gcal));
     el.querySelectorAll('[data-acc]').forEach((b) => b.onclick = () => {
       const p = app.pro(b.dataset.acc); const u = S.users.find((x) => x.id === p.userUid);
       openAccessForm(app, u ? { userId: u.id } : { professionalId: p.id, name: p.name, role: 'profissional' });
@@ -100,6 +107,7 @@ export function openProForm(app, id, tab = 'perfil') {
             <label class="field"><span>WhatsApp (avisos de novos horários)</span><input name="phone" inputmode="tel" value="${esc(phoneFmt(sp.phone || ''))}"></label>
             <label class="field"><span>Cor na agenda</span><div class="row"><input type="color" name="color" value="${esc(p.color)}"><div class="chips">${PRO_COLORS.map((c) => `<button type="button" class="dot" data-color="${c}" style="--c:${c};width:22px;height:22px;border:0;cursor:pointer"></button>`).join('')}</div></div></label>
           </div>
+          ${app.has('unidades') && unitsOf(S.salon).length ? `<label class="field"><span>Unidade</span><select name="unitId"><option value="">Sem unidade definida</option>${unitsOf(S.salon).map((u) => `<option value="${u.id}" ${p.unitId === u.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></label>` : ''}
           <label class="switch"><input type="checkbox" name="active" ${p.active !== false ? 'checked' : ''}> Ativa (aparece na agenda)</label>
           <label class="switch"><input type="checkbox" name="bookable" ${p.bookable !== false ? 'checked' : ''}> Aparece no agendamento online</label>
           <label class="field"><span>Observações internas</span><textarea name="notes" rows="2">${esc(sp.notes || '')}</textarea></label>
@@ -163,6 +171,7 @@ export function openProForm(app, id, tab = 'perfil') {
     const pid = id || S.db.newId('professionals');
     const hours = readHours(m.$('#pf-hours'));
     const proData = { name: d.name.trim(), title: d.title.trim(), color: d.color, photo, active: d.active, bookable: d.bookable, hours, updatedAt: Date.now() };
+    if ('unitId' in d) proData.unitId = d.unitId || null;
     const ops = [];
     if (id) {
       const upd = { ...proData };

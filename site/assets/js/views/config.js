@@ -1,21 +1,26 @@
 import { LIST_KINDS, listOf, tagBadge, openListManager } from '../lists.js';
 import { S } from '../app.js';
-import { esc, today, fmtDate, phoneFmt, phoneKey, maskPhoneInput, downloadFile, sortBy, parseMoney } from '../util.js';
+import { firstName, esc, today, fmtDate, phoneFmt, phoneKey, maskPhoneInput, downloadFile, sortBy, parseMoney } from '../util.js';
 import { icon, toast, busy, confirmDialog, formData, modal, copyText } from '../ui.js';
 import { friendlyError } from '../data.js';
 import { pixPayload, normalizePixKey } from '../pix.js';
 import { qrSvg } from '../qr.js';
 import { DEFAULT_SALON } from '../defaults.js';
 import { MODULES, PLANS, PLAN_ORDER } from '../plans.js';
+import { loyCfg, giftCfg } from '../loyalty.js';
+import { galleryOn, openGallery } from '../gallery.js';
+import { gcalOn, openGcal } from '../gcal.js';
+import { pushOn, pushState, enablePush, disablePush, testPush, PUSH_EVENTS, myPushEvents, savePushEvents } from '../push.js';
 
 const st = { tab: 'salao' };
-const BACKUP_COLS = ['settings', 'professionals', 'staffPrivate', 'services', 'clients', 'appointments', 'blocks', 'products', 'packages', 'finance', 'payouts', 'closings', 'reviews', 'waitlist', 'intake', 'users'];
+const BACKUP_COLS = ['settings', 'professionals', 'staffPrivate', 'services', 'lists', 'clients', 'appointments', 'blocks', 'products', 'stockLog', 'packages', 'finance', 'bills', 'sales', 'cash', 'cashDays', 'cashMoves', 'payouts', 'closings', 'reviews', 'waitlist', 'intake', 'users', 'loyalty', 'giftCards', 'giftUses', 'goals', 'blockedPhones', 'gallery', 'gcalLinks'];
 
 export default {
   id: 'config', title: 'Configurações', icon: 'settings',
-  render(el, app) {
+  render(el, app, ctx = {}) {
+    if (ctx.params?.tab) { st.tab = ctx.params.tab; history.replaceState(null, '', '#/config'); }
     const admin = app.can('settings');
-    const tabs = [...(admin ? [['salao', 'Salão'], ['online', 'Agendamento online'], ...(app.has('pix') ? [['sinal', 'Sinal via Pix']] : []), ['pagamentos', 'Pagamentos e taxas'], ['listas', 'Listas e etiquetas'], ['ficha', 'Ficha de anamnese'], ['feriados', 'Feriados e fechamentos'], ['backup', 'Backup']] : []), ['conta', 'Minha conta'], ...(admin ? [['plano', `${icon('crown', 15)} Plano`]] : [])];
+    const tabs = [...(admin ? [['salao', 'Salão'], ['online', 'Agendamento online'], ...(app.has('pix') ? [['sinal', 'Sinal via Pix']] : []), ['pagamentos', 'Pagamentos e taxas'], ...(app.has('fidelidade') || app.has('vales') ? [['fidelidade', 'Fidelidade e vales']] : []), ['listas', 'Listas e etiquetas'], ['ficha', 'Ficha de anamnese'], ['feriados', 'Feriados e fechamentos'], ...(app.has('unidades') ? [['unidades', 'Unidades']] : []), ['backup', 'Backup']] : []), ['conta', 'Minha conta'], ...(admin ? [['plano', `${icon('crown', 15)} Plano`]] : [])];
     if (!tabs.find(([k]) => k === st.tab)) st.tab = tabs[0][0];
     const s = S.salon;
     let body = '';
@@ -78,9 +83,10 @@ export default {
       <div class="grid2">
         <label class="field"><span>Agenda aberta para os próximos (dias)</span><input type="number" min="1" max="365" name="maxDaysAhead" value="${s.maxDaysAhead}"></label>
         <label class="field"><span>Cliente pode cancelar até (horas antes)</span><input type="number" min="0" max="72" name="cancelMinHours" value="${s.cancelMinHours}"></label>
+        <label class="field"><span>Sugerir bloqueio depois de quantas faltas <i class="muted">(0 = nunca)</i></span><input type="number" min="0" max="20" name="blockAfterNoShows" value="${s.blockAfterNoShows ?? 3}"></label>
       </div>
       <label class="field"><span>Aviso na confirmação (regras do salão)</span><textarea name="bookingNotice" rows="3">${esc(s.bookingNotice || '')}</textarea></label>
-      <div><button class="btn btn-primary" type="submit">Salvar</button></div></form>`;
+      <div><button class="btn btn-primary" type="submit">Salvar</button></div></form>${linksCard(app)}`;
     else if (st.tab === 'feriados') {
       const list = sortBy((s.closedDates || []).filter((d) => d >= today()).map((d) => ({ d })), 'd');
       body = `<div class="card card-pad stack" style="max-width:560px">
@@ -88,7 +94,7 @@ export default {
         <div class="row"><input type="date" id="cd-new" value="${today()}" style="width:auto"><button class="btn btn-primary btn-sm" id="cd-add">Adicionar</button></div>
         ${list.length ? list.map(({ d }) => `<div class="row between card" style="padding:8px 12px"><span>${fmtDate(d, { long: true })}</span><button class="icon-btn sm" data-rm="${d}">${icon('trash', 15)}</button></div>`).join('') : '<p class="small muted">Nenhum fechamento futuro.</p>'}
       </div>`;
-    } else if (st.tab === 'backup') body = `<div class="card card-pad stack" style="max-width:640px">
+    } else if (st.tab === 'backup') body = `${app.has('backup') ? `<div class="card card-pad stack mb" style="max-width:640px" id="bk-auto"><h3 class="row" style="gap:8px;margin:0">${icon('shield', 18)} Backup automático diário</h3><div id="bk-auto-b"><div class="spinner sm"></div></div></div>` : ''}<div class="card card-pad stack" style="max-width:640px"><h3 class="row" style="gap:8px;margin:0">${icon('download', 18)} Cópia no seu aparelho</h3>
       <p>Baixe uma cópia de segurança de todos os dados do salão (arquivo .json). O Firebase já guarda tudo na nuvem, mas é bom ter uma cópia sua uma vez por mês.</p>
       <div class="row wrap"><button class="btn btn-primary" id="bk-down">${icon('download', 16)} Baixar backup</button>
       <label class="btn btn-ghost">${icon('upload', 16)} Restaurar backup<input type="file" accept=".json" id="bk-up" class="sr"></label></div>
@@ -96,6 +102,8 @@ export default {
       ${s.lastBackupAt ? `<p class="small muted">Último backup: ${new Date(s.lastBackupAt).toLocaleString('pt-BR')}</p>` : ''}
     </div>`;
     else if (st.tab === 'plano') body = planoTab();
+    else if (st.tab === 'fidelidade') body = loyaltyTab(app);
+    else if (st.tab === 'unidades') body = unitsTab();
     else if (st.tab === 'pagamentos') { const fe = S.salon.payFees || {}; body = `<form id="cfg-pay" class="card card-pad stack" style="max-width:720px">
       <p class="small muted">A taxa da maquininha é descontada para mostrar quanto realmente entra. Ela vira uma despesa "Taxas de cartão" no financeiro, então o lucro fica certo.</p>
       <div class="grid3">${[['pix', 'Pix'], ['debito', 'Débito'], ['credito', 'Crédito à vista'], ['creditoParc', 'Crédito parcelado'], ['dinheiro', 'Dinheiro'], ['outro', 'Outro']].map(([k, v]) => `<label class="field"><span>${v} (%)</span><input name="${k}" inputmode="decimal" value="${String(fe[k] ?? 0).replace('.', ',')}"></label>`).join('')}</div>
@@ -110,7 +118,7 @@ export default {
       <label class="field"><span>Senha atual</span><input type="password" name="old" autocomplete="current-password"></label>
       <label class="field"><span>Nova senha</span><input type="password" name="n1" autocomplete="new-password" minlength="6"></label>
       <label class="field"><span>Repita a nova senha</span><input type="password" name="n2" autocomplete="new-password"></label>
-      <div><button class="btn btn-primary" type="submit">Trocar senha</button></div></form>`;
+      <div><button class="btn btn-primary" type="submit">Trocar senha</button></div></form>${accountExtras(app)}`;
     el.innerHTML = `<div class="tabs">${tabs.map(([k, v]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${v}</button>`).join('')}</div>${body}`;
     el.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { st.tab = b.dataset.tab; app.refresh(); });
     bindPlano(el);
@@ -127,12 +135,12 @@ export default {
       f.onsubmit = (e) => { e.preventDefault(); busy(f.querySelector('[type=submit]'), async () => {
         const d = formData(f);
         if ('phone' in d) d.phone = phoneKey(d.phone);
-        ['bookingStep', 'minAdvanceMin', 'maxDaysAhead', 'cancelMinHours'].forEach((k) => { if (k in d) d[k] = Number(d[k]) || 0; });
+        ['bookingStep', 'minAdvanceMin', 'maxDaysAhead', 'cancelMinHours', 'blockAfterNoShows'].forEach((k) => { if (k in d) d[k] = Number(d[k]) || 0; });
         try { await S.db.set('settings', 'salon', d, { merge: true }); toast('Configurações salvas.'); } catch (err) { toast(friendlyError(err), 'err'); }
       }); };
     }
     el.querySelector('#cp-link')?.addEventListener('click', () => copyText(app.bookingUrl(), 'Link copiado!'));
-    bindDeposit(el); bindQuestions(el, app);
+    bindDeposit(el); bindQuestions(el, app); bindLoyalty(el); bindAccount(el, app); bindLinks(el, app); bindAutoBackup(el); bindUnits(el, app);
     el.querySelector('#cd-add')?.addEventListener('click', async () => {
       const d = el.querySelector('#cd-new').value; if (!d) return;
       const list = [...new Set([...(S.salon.closedDates || []).filter((x) => x >= today()), d])].sort();
@@ -228,3 +236,186 @@ export function bindPlano(el) {
   el.querySelectorAll('[data-plan]').forEach((b) => b.onclick = async () => { await S.db.set('settings', 'plan', { plan: b.dataset.plan, updatedAt: Date.now() }); toast(`Demonstração no plano ${PLANS[b.dataset.plan].label}.`); });
 }
 
+
+function loyaltyTab(app) {
+  const l = loyCfg(), g = giftCfg();
+  return `<form id="cfg-loy" class="stack" style="max-width:720px">
+    ${app.has('fidelidade') ? `<div class="card card-pad stack">
+      <h3 class="row" style="gap:8px;margin:0">${icon('gift', 18)} Cashback (fidelidade)</h3>
+      <p class="small muted">A cliente ganha uma porcentagem do que pagou no serviço e usa como desconto na próxima visita. O saldo aparece na ficha, no "Finalizar e receber" e vai no recibo do WhatsApp.</p>
+      <label class="switch"><input type="checkbox" name="lOn" ${l.on ? 'checked' : ''}> Cashback ligado</label>
+      <div class="grid3">
+        <label class="field"><span>Ela ganha (% do serviço)</span><input type="number" name="lPct" min="1" max="50" step="0.5" value="${l.pct}"></label>
+        <label class="field"><span>Saldo vale por (dias)</span><input type="number" name="lDays" min="7" max="730" value="${l.days}"></label>
+        <label class="field"><span>Pode pagar até (% da conta)</span><input type="number" name="lMax" min="5" max="100" value="${l.maxPct}"></label>
+      </div>
+      <label class="switch"><input type="checkbox" name="lProd" ${l.products ? 'checked' : ''}> Produtos comprados também dão cashback</label>
+      <p class="tiny muted">Exemplo: serviço de R$ 100 com ${l.pct}% = ${'R$ ' + (100 * l.pct / 100).toFixed(2).replace('.', ',')} para usar em até ${l.days} dias. Pacotes e cortesias não dão cashback.</p>
+    </div>` : ''}
+    ${app.has('vales') ? `<div class="card card-pad stack">
+      <h3 class="row" style="gap:8px;margin:0">${icon('gift', 18)} Vale-presente</h3>
+      <p class="small muted">Vale digital com código. Pode ser vendido no balcão (tela Vales) e pelo link de agendamento, com Pix. Pelo link, o vale só vale depois que você confirma o pagamento.</p>
+      <label class="switch"><input type="checkbox" name="gOn" ${g.on ? 'checked' : ''}> Vale-presente ligado</label>
+      <label class="switch"><input type="checkbox" name="gOnline" ${g.online ? 'checked' : ''}> Vender também pelo link de agendamento</label>
+      <label class="field"><span>Valores prontos (R$, separados por vírgula)</span><input name="gValues" value="${esc((g.values || []).join(', '))}" inputmode="decimal"></label>
+      <div class="grid3">
+        <label class="switch" style="align-self:end"><input type="checkbox" name="gCustom" ${g.custom ? 'checked' : ''}> Aceitar outro valor</label>
+        <label class="field"><span>Mínimo (R$)</span><input type="number" name="gMin" min="10" value="${g.min}"></label>
+        <label class="field"><span>Máximo (R$)</span><input type="number" name="gMax" min="10" value="${g.max}"></label>
+      </div>
+      <label class="field"><span>Validade do vale (dias)</span><input type="number" name="gDays" min="30" max="730" value="${g.days}"></label>
+      ${!S.salon.deposit?.pixKey ? `<div class="alert warn small">${icon('alert', 15)} Para vender pelo link, cadastre a chave Pix em "Sinal via Pix".</div>` : ''}
+    </div>` : ''}
+    <div><button class="btn btn-primary" type="submit">Salvar</button></div>
+  </form>`;
+}
+function bindLoyalty(el) {
+  const f = el.querySelector('#cfg-loy'); if (!f) return;
+  f.onsubmit = (e) => { e.preventDefault(); busy(f.querySelector('[type=submit]'), async () => {
+    const d = formData(f); const out = {};
+    if (f.lPct) out.loyalty = { on: !!d.lOn, pct: Math.min(50, Math.max(0.5, Number(d.lPct) || 5)), days: Math.min(730, Math.max(7, Number(d.lDays) || 90)), maxPct: Math.min(100, Math.max(5, Number(d.lMax) || 100)), products: !!d.lProd };
+    if (f.gDays) {
+      const values = [...new Set(String(d.gValues).split(/[;,\s]+/).map((x) => Math.round(parseMoney(x))).filter((x) => x >= 10))].sort((a, b) => a - b).slice(0, 8);
+      const min = Math.max(10, Number(d.gMin) || 30), max = Math.max(min, Number(d.gMax) || 1000);
+      if (!values.length && !d.gCustom) return toast('Informe pelo menos um valor do vale.', 'err');
+      out.gift = { on: !!d.gOn, online: !!d.gOnline, values: values.filter((v) => v >= min && v <= max), custom: !!d.gCustom, min, max, days: Math.min(730, Math.max(30, Number(d.gDays) || 180)) };
+    }
+    try { await S.db.set('settings', 'salon', out, { merge: true }); toast('Fidelidade e vales salvos.'); } catch (err) { toast(friendlyError(err), 'err'); }
+  }); };
+}
+
+// "Minha conta": extras de cada pessoa (galeria, notificações, Google Agenda)
+function accountExtras(app) {
+  const out = [];
+  if (galleryOn() && S.myPro) out.push(`<div class="card card-pad stack acc-card" id="acc-gal"><div class="row between wrap"><div><b>${icon('image', 17)} Meus trabalhos</b><div class="small muted">Fotos que aparecem para as clientes no agendamento online.</div></div><button class="btn btn-soft btn-sm" id="acc-gal-b">Abrir galeria</button></div></div>`);
+  if (gcalOn() && S.myPro) out.push(`<div class="card card-pad stack acc-card" id="acc-gcal"><div class="row between wrap"><div><b>${icon('calendar', 17)} Google Agenda</b><div class="small muted">Seus atendimentos aparecem sozinhos no Google Agenda do celular.</div></div><button class="btn btn-soft btn-sm" id="acc-gcal-b">Configurar</button></div></div>`);
+  if (pushOn()) out.push(`<div class="card card-pad stack acc-card" id="acc-push"><div><b>${icon('bell', 17)} Notificações neste aparelho</b><div class="small muted">Avisos na tela do celular ou do computador, mesmo com o app fechado.</div></div><div id="push-box"><div class="spinner sm"></div></div></div>`);
+  return out.length ? `<div class="stack mt" style="max-width:640px">${out.join('')}</div>` : '';
+}
+function bindAccount(el, app) {
+  el.querySelector('#acc-gal-b')?.addEventListener('click', () => openGallery(S.myPro));
+  el.querySelector('#acc-gcal-b')?.addEventListener('click', () => openGcal(S.myPro));
+  const box = el.querySelector('#push-box'); if (!box) return;
+  const draw = async () => {
+    const st = await pushState();
+    const evs = st === 'on' || S.demo ? await myPushEvents() : null;
+    const on = st === 'on' || (S.demo && evs);
+    const msg = { 'ios-install': 'No iPhone, primeiro instale o app: no Safari toque em Compartilhar → "Adicionar à Tela de Início". Depois abra pelo ícone e volte aqui.', unsupported: 'Este navegador não recebe notificações. Use o Chrome (Android/computador) ou o app instalado no iPhone.', blocked: 'As notificações estão bloqueadas para este site. Libere nas configurações do navegador (cadeado ao lado do endereço).' }[st];
+    box.innerHTML = msg && !S.demo ? `<div class="alert warn small">${icon('info', 15)}<div>${msg}</div></div>`
+      : `<label class="switch"><input type="checkbox" id="push-on" ${on ? 'checked' : ''}> Receber notificações aqui</label>
+        ${on ? `<div class="stack" style="gap:6px;padding-left:4px">${PUSH_EVENTS.filter(([k]) => k !== 'proof' || app.can('finance')).map(([k, l]) => `<label class="check small"><input type="checkbox" data-ev="${k}" ${evs?.[k] !== false ? 'checked' : ''}> ${l}</label>`).join('')}</div>
+        <div><button class="btn btn-ghost btn-sm" id="push-test">${icon('bell', 14)} Enviar um teste</button></div>` : ''}`;
+    box.querySelector('#push-on')?.addEventListener('change', async (e) => {
+      e.target.disabled = true;
+      try { const err = e.target.checked ? await enablePush() : (await disablePush(), null); if (err) toast(err, 'err', 6000); else toast(e.target.checked ? 'Notificações ligadas neste aparelho.' : 'Notificações desligadas.'); } catch (err) { toast(friendlyError(err), 'err'); }
+      draw();
+    });
+    box.querySelectorAll('[data-ev]').forEach((c) => c.onchange = async () => { const ev = {}; box.querySelectorAll('[data-ev]').forEach((x) => { ev[x.dataset.ev] = x.checked; }); await savePushEvents(ev).catch((err) => toast(friendlyError(err), 'err')); });
+    box.querySelector('#push-test')?.addEventListener('click', async () => { try { await testPush(); toast(S.demo ? 'Teste mostrado.' : 'Teste enviado. Chega em alguns segundos.'); } catch (err) { toast(friendlyError(err), 'err'); } });
+  };
+  draw();
+}
+
+// Links prontos para Instagram, WhatsApp e cartão (com QR para imprimir)
+const withQ = (url, q) => url + (url.includes('?') ? '&' : '?') + q;
+function linksCard(app) {
+  const base = app.bookingUrl();
+  const pros = app.activePros().filter((p) => p.bookable !== false);
+  const svcs = sortBy(S.services.filter((x) => x.active !== false && x.online !== false), 'name');
+  const row = (label, url, id) => `<div class="lnk-row"><div class="grow"><b>${esc(label)}</b><div class="tiny muted ellipsis">${esc(url)}</div></div><button type="button" class="btn btn-soft btn-sm" data-copy="${esc(url)}">${icon('copy', 14)} Copiar</button>${id ? '' : ''}</div>`;
+  return `<div class="card card-pad stack mt" style="max-width:720px" id="cfg-links">
+    <h3 class="row" style="gap:8px;margin:0">${icon('instagram', 18)} Links prontos para Instagram e WhatsApp</h3>
+    <p class="small muted">Cole na bio do Instagram, nos Stories (figurinha "Link") ou mande no WhatsApp. O link da profissional já abre com ela escolhida; o do serviço já abre com o serviço marcado.</p>
+    ${row('Agendar (link principal, para a bio)', base)}
+    ${pros.map((p) => row(`Agendar com ${firstName(p.name)}`, withQ(base, `p=${p.id}`))).join('')}
+    <div class="lnk-row"><label class="field grow" style="margin:0"><span>Link de um serviço</span><select id="lnk-svc">${svcs.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label><button type="button" class="btn btn-soft btn-sm" id="lnk-svc-c" style="align-self:end">${icon('copy', 14)} Copiar</button></div>
+    ${app.has('vales') && S.salon.gift?.on ? row('Vale-presente', `${base}#vale`) : ''}
+    <div class="lnk-qr"><div id="lnk-qr"></div><div class="stack" style="gap:6px"><b>QR code do agendamento</b><span class="small muted">Para imprimir no balcão, no espelho ou no cartão de visita.</span><button type="button" class="btn btn-ghost btn-sm" id="lnk-qr-d">${icon('download', 14)} Baixar QR</button></div></div>
+    <details class="small"><summary>Como colocar no Instagram</summary><ol class="mt-s" style="padding-left:18px;line-height:1.6">
+      <li>No Instagram, toque em <b>Editar perfil</b> → <b>Links</b> → <b>Adicionar link externo</b>.</li>
+      <li>Cole o link principal e escreva o título "Agende seu horário".</li>
+      <li>Nos Stories, use a figurinha <b>Link</b> com o link da profissional ou do serviço da promoção.</li>
+      <li>O botão "Reservar" do perfil só aceita parceiros da Meta. O link na bio funciona igual e é grátis.</li></ol></details>
+  </div>`;
+}
+function bindLinks(el, app) {
+  const box = el.querySelector('#cfg-links'); if (!box) return;
+  box.querySelectorAll('[data-copy]').forEach((b) => b.onclick = () => copyText(b.dataset.copy, 'Link copiado!'));
+  box.querySelector('#lnk-svc-c')?.addEventListener('click', () => copyText(withQ(app.bookingUrl(), `s=${box.querySelector('#lnk-svc').value}`), 'Link do serviço copiado!'));
+  const svg = qrSvg(app.bookingUrl(), { size: 132 });
+  box.querySelector('#lnk-qr').innerHTML = svg;
+  box.querySelector('#lnk-qr-d').onclick = () => downloadFile('qr-agendamento.svg', qrSvg(app.bookingUrl(), { size: 800 }), 'image/svg+xml');
+}
+
+// Backup automático feito pelo robô na VPS (30 dias), com restauração por data
+const fmtBytes = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+const bkLabel = (d) => d.startsWith('antes-de-restaurar') ? `Antes da restauração de ${d.slice(19, 29).split('-').reverse().join('/')} ${d.slice(30, 32)}:${d.slice(32, 34)}` : fmtDate(d, { long: true });
+let bkStop = null;
+function bindAutoBackup(el) {
+  bkStop?.(); bkStop = null;
+  const box = el.querySelector('#bk-auto-b'); if (!box) return;
+  const admin = S.me?.role === 'admin';
+  bkStop = S.db.watchDoc('settings', 'backup', (b) => {
+    if (!document.body.contains(box)) { bkStop?.(); bkStop = null; return; }
+    const list = b?.list || [];
+    const last = b?.last;
+    const stale = !last || Date.now() - (last.at || 0) > 36 * 3600000;
+    box.innerHTML = `<p class="small muted">Todo dia, de madrugada, o robô do salão guarda uma cópia completa de tudo (agenda, clientes, fotos, financeiro) no servidor e mantém os últimos ${b?.keepDays || 30} dias. Se algo for apagado sem querer, dá para voltar ao dia que você escolher.</p>
+      ${!b ? `<div class="alert warn small">${icon('info', 15)}<div>O robô ainda não fez nenhum backup. Ele começa sozinho na primeira madrugada depois de ligado.</div></div>`
+        : `<div class="alert ${b.error ? 'err' : stale ? 'warn' : 'ok'} small">${icon(b.error ? 'alert' : 'check', 15)}<div>${b.error ? `Último backup falhou: ${esc(b.error.message)}` : last ? `Último backup: <b>${fmtDate(last.date, { long: true })}</b> · ${last.docs} registros · ${fmtBytes(last.bytes)}${stale ? ' · <b>atrasado</b>: confira se o robô está ligado' : ''}` : 'Aguardando o primeiro backup.'}</div></div>`}
+      ${b?.restored ? `<p class="tiny muted">Última restauração: ${esc(bkLabel(b.restored.from))} em ${new Date(b.restored.at).toLocaleString('pt-BR')}. A cópia de antes ficou salva na lista.</p>` : ''}
+      ${admin ? `<div><button class="btn btn-soft btn-sm" id="bk-now">${icon('shield', 15)} Fazer backup agora</button></div>` : ''}
+      ${list.length ? `<details ${list.length <= 3 ? 'open' : ''}><summary class="small"><b>${list.length} cópia(s) guardada(s)</b></summary><div class="bk-list">${list.map((x) => `<div class="row between bk-row"><div><b class="small">${esc(bkLabel(x.date))}</b><div class="tiny muted">${fmtBytes(x.bytes)}</div></div>${admin ? `<button class="btn btn-ghost btn-sm" data-rest="${esc(x.date)}">Restaurar</button>` : ''}</div>`).join('')}</div></details>` : ''}`;
+    box.querySelector('#bk-now')?.addEventListener('click', (e) => busy(e.currentTarget, () => backupCmd({ cmd: 'agora' }, 'Backup pedido. Fica pronto em alguns minutos.')));
+    box.querySelectorAll('[data-rest]').forEach((btn) => btn.onclick = () => openRestore(btn.dataset.rest));
+  }, () => { box.innerHTML = '<p class="small muted">Sem acesso à situação do backup.</p>'; });
+}
+async function backupCmd(data, msg) {
+  try {
+    const id = await S.db.add('backupCmds', { ...data, status: 'pendente', by: S.user.uid, createdAt: Date.now() });
+    toast(msg, 'info', 5000);
+    if (S.demo) setTimeout(() => S.db.set('backupCmds', id, { status: 'ok', demo: true }, { merge: true }).catch(() => {}), 800);
+    return id;
+  } catch (err) { toast(friendlyError(err), 'err'); }
+}
+function openRestore(date) {
+  const m = modal({
+    title: 'Restaurar backup', size: 'sm',
+    body: `<div class="stack"><p>Voltar <b>todos os dados</b> do salão para como estavam em <b>${esc(bkLabel(date))}</b>.</p>
+      <div class="alert warn small">${icon('alert', 15)}<div>O que foi feito depois disso some (agendamentos, vendas, clientes novas). Antes de restaurar, o robô guarda uma cópia de agora, então dá para desfazer. Senhas de acesso não mudam.</div></div>
+      <label class="field"><span>Para confirmar, digite <b>RESTAURAR</b></span><input id="rs-c" autocomplete="off" autocapitalize="characters"></label></div>`,
+    footer: `<button class="btn btn-ghost" data-close>Voltar</button><button class="btn btn-danger" id="rs-ok">Restaurar</button>`,
+  });
+  m.$('#rs-ok').onclick = (e) => busy(e.currentTarget, async () => {
+    if (m.$('#rs-c').value.trim().toUpperCase() !== 'RESTAURAR') return toast('Digite RESTAURAR para confirmar.', 'err');
+    const id = await backupCmd({ cmd: 'restaurar', date }, S.demo ? 'Na demonstração a restauração é só simulada.' : 'Restauração pedida. O robô avisa aqui quando terminar (alguns minutos).');
+    if (id) m.close();
+  });
+}
+
+// Unidades (filiais)
+function unitsTab() {
+  const list = S.salon.units || [];
+  const n = (u) => S.pros.filter((p) => p.active !== false && p.unitId === u.id).length;
+  return `<div class="card card-pad stack" style="max-width:720px" id="un-box">
+    <p class="small muted">Para salões com mais de um endereço. Cada profissional fica numa unidade (em Equipe → Editar). Com duas ou mais unidades, a agenda ganha o filtro por unidade e a página de agendamento pergunta onde a cliente quer ser atendida.</p>
+    ${list.length ? list.map((u, i) => `<div class="un-row card" data-i="${i}"><div class="grid2"><label class="field"><span>Nome</span><input data-f="name" value="${esc(u.name || '')}" placeholder="Ex.: Centro"></label><label class="field"><span>WhatsApp da unidade</span><input data-f="phone" inputmode="tel" value="${esc(phoneFmt(u.phone || ''))}"></label></div>
+      <label class="field"><span>Endereço</span><input data-f="address" value="${esc(u.address || '')}"></label>
+      <div class="row between wrap"><label class="switch"><input type="checkbox" data-f="active" ${u.active !== false ? 'checked' : ''}> Ativa</label><span class="small muted">${n(u)} profissional(is)</span><button type="button" class="btn btn-ghost btn-sm" data-unrm="${i}" style="color:var(--err)">${icon('trash', 14)} Remover</button></div></div>`).join('') : '<p class="small muted">Nenhuma unidade cadastrada. Com uma só, nada muda no sistema.</p>'}
+    <div class="row wrap"><button type="button" class="btn btn-soft" id="un-add">${icon('plus', 15)} Adicionar unidade</button><button type="button" class="btn btn-primary" id="un-save">Salvar unidades</button></div>
+  </div>`;
+}
+function bindUnits(el, app) {
+  const box = el.querySelector('#un-box'); if (!box) return;
+  const read = () => [...box.querySelectorAll('.un-row')].map((r, i) => { const old = (S.salon.units || [])[Number(r.dataset.i)] || {}; const v = (f) => r.querySelector(`[data-f=${f}]`); return { id: old.id || `un_${Date.now().toString(36)}${i}`, name: v('name').value.trim(), phone: phoneKey(v('phone').value), address: v('address').value.trim(), active: v('active').checked }; });
+  box.querySelectorAll('[data-f=phone]').forEach(maskPhoneInput);
+  const save = async (units, msg) => { try { await S.db.set('settings', 'salon', { units }, { merge: true }); toast(msg); } catch (err) { toast(friendlyError(err), 'err'); } };
+  box.querySelector('#un-add').onclick = () => save([...read(), { id: `un_${Date.now().toString(36)}`, name: '', phone: '', address: '', active: true }], 'Unidade adicionada. Preencha o nome.');
+  box.querySelector('#un-save').onclick = (e) => busy(e.currentTarget, async () => { const u = read(); if (u.some((x) => !x.name)) return toast('Dê um nome para cada unidade.', 'err'); await save(u, 'Unidades salvas.'); });
+  box.querySelectorAll('[data-unrm]').forEach((b) => b.onclick = async () => {
+    const u = (S.salon.units || [])[Number(b.dataset.unrm)];
+    if (u && S.pros.some((p) => p.unitId === u.id && p.active !== false)) return toast('Mude as profissionais desta unidade para outra antes de remover.', 'err', 5000);
+    if (!(await confirmDialog({ title: 'Remover unidade', text: `Remover "${esc(u?.name || 'sem nome')}"?`, ok: 'Remover', danger: true }))) return;
+    save(read().filter((_, i) => i !== Number(b.dataset.unrm)), 'Unidade removida.');
+  });
+}

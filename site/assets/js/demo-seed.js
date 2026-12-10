@@ -22,6 +22,8 @@ export function seedDemo(db, auth) {
     ...DEFAULT_SALON, phone: '554899350387', address: 'Rua das Flores, 123 — Centro', instagram: '@julyzanin', googleReviewUrl: 'https://g.page/r/july-zanin-demo/review', payFees: { pix: 0, debito: 1.39, credito: 3.19, creditoParc: 4.99, dinheiro: 0, outro: 0 }, commissionBase: 'bruto',
     deposit: { ...DEFAULT_SALON.deposit, mode: 'manual', type: 'percent', value: 30, minPrice: 150, holdMinutes: 30, pixKey: '11987654321', pixName: 'July Zanin Beauty', pixCity: 'Sao Paulo' },
     wa: { ...DEFAULT_SALON.wa, enabled: true, afterVisit: true, survey: true, returnReminder: true, birthday: true },
+    loyalty: { on: true, pct: 5, days: 90, maxPct: 100, products: false },
+    gift: { on: true, online: true, values: [50, 100, 150, 200, 300], custom: true, min: 30, max: 1000, days: 180 },
   });
   put('settings', 'owner', { uid: 'u_july' });
   put('settings', 'waStatus', { state: 'open', number: '5511987654321', profileName: 'July Zanin Beauty', updatedAt: Date.now(), workerSeen: Date.now(), demo: true });
@@ -107,6 +109,7 @@ export function seedDemo(db, auth) {
   services.forEach(([id, name, , price, duration, pids]) => pids.forEach((p) => (svcByPro[p] ||= []).push({ id, name, price, duration })));
   const salonDoc = ops.find((o) => o.id === 'salon').data;
   let n = 0;
+  const prevRev = {}; const lastCb = {};
   const finance = []; const reviews = [];
   for (let d = -60; d <= 14; d++) {
     const date = addDays(t, d);
@@ -154,6 +157,7 @@ export function seedDemo(db, auth) {
             const fee = round2(payments.reduce((t, l) => t + l.fee, 0));
             a.checkout = { total, service: total, discount, discountReason, courtesy, tip: 0, products: [], materialCost: round2(price * 0.07), method: payments[0]?.method || method, payments, fee, paidStatus: pending ? 'pendente' : 'pago', commissionBase: total, at: Date.now() + d * 86400000 };
             a.commissionPct = commissionPct; a.commissionValue = round2(total * commissionPct / 100);
+            if (d >= -80 && d < 0 && !courtesy && total > 0) lastCb[c.id] = { a, id, c, date, d, cb: round2(total * 0.05) }; // demo: só o cashback da última visita (as anteriores já foram usadas)
             if (pending) finance.push({ type: 'in', category: 'Atendimento', description: `${s.name} — ${c.name}`, amount: total, date, method, status: 'pendente', apptId: id, clientId: c.id, clientName: c.name, professionalId: p.id, createdAt: Date.now() });
             else payments.forEach((l) => finance.push({ ...(date === t ? { by: Number(id.slice(1)) % 2 ? 'u_recep' : 'u_july' } : {}), type: 'in', category: 'Atendimento', description: `${s.name} — ${c.name}`, amount: l.amount, date, method: l.method, ...(l.installments > 1 ? { installments: l.installments } : {}), status: 'pago', apptId: id, clientId: c.id, clientName: c.name, professionalId: p.id, createdAt: Date.now() }));
             if (fee > 0) finance.push({ ...(date === t ? { by: Number(id.slice(1)) % 2 ? 'u_recep' : 'u_july' } : {}), type: 'out', category: 'Taxas de cartão', description: `Taxa da maquininha — ${c.name}`, amount: fee, date, method: 'outro', status: 'pago', apptId: id, createdAt: Date.now() });
@@ -165,6 +169,7 @@ export function seedDemo(db, auth) {
               a.reminders = { after: Date.now() + d * 86400000, survey: Date.now() + d * 86400000 };
             }
           }
+          if (a.status === 'concluido' && a.date.slice(0, 7) === addMonths(t, -1).slice(0, 7)) prevRev[p.id] = (prevRev[p.id] || 0) + (a.checkout?.total || 0);
           put('appointments', id, a);
           if (!['cancelado', 'faltou'].includes(status) && d >= 0) ops.push(...lockCreateOps({ ...a, id }, { overwrite: true }));
           if (d >= 0 && !['cancelado'].includes(status)) put(`clientIndex/${c.phone}/bookings`, id, { apptId: id, date, start: a.start, end: a.end, duration: dur, professionalId: p.id, serviceName: s.name, professionalName: p.name, status });
@@ -191,6 +196,34 @@ export function seedDemo(db, auth) {
   put(`clientIndex/${hold.clientPhone}/bookings`, 'a_hold', { apptId: 'a_hold', date: hd, start: '18:00', end: '21:00', duration: 180, professionalId: 'p_july', serviceName: hold.serviceName, professionalName: 'July Zanin', status: 'aguardando_sinal', depositAmount: 135, expiresAt: hold.deposit.expiresAt, depositMode: 'manual' });
 
   // lista de espera
+  // cliente bloqueada para agendar online (com histórico)
+  { const cb = clients[clients.length - 2]; const at = Date.now() - 12 * 86400000;
+    put('clients', cb.id, { ...cb, id: undefined, blocked: { reason: 'Faltas repetidas sem avisar: 3 faltas em 2 meses', at, by: 'u_july', byName: 'July Zanin' }, blockLog: [{ action: 'bloqueio', reason: 'Faltas repetidas sem avisar: 3 faltas em 2 meses', at, by: 'u_july', byName: 'July Zanin', noShows: 3 }] });
+    if (cb.phone) put('blockedPhones', cb.phone, { at }); }
+  Object.values(lastCb).forEach(({ a, id, c, date, d, cb }) => { a.checkout.cashbackEarned = cb; put('loyalty', `cb_${id}_g`, { clientId: c.id, clientName: c.name, kind: 'ganho', amount: cb, apptId: id, date, exp: addDays(date, 90), at: Date.now() + d * 86400000, by: 'u_july' }); });
+  { const pros = Object.fromEntries(Object.entries(prevRev).map(([k, v]) => [k, Math.round((v * 1.1) / 100) * 100]).filter(([, v]) => v > 0));
+    put('goals', t.slice(0, 7), { month: t.slice(0, 7), salon: Math.round(Object.values(pros).reduce((x, y) => x + y, 0) / 500) * 500, pros, updatedAt: Date.now(), by: 'u_july' }); }
+  // galeria de trabalhos (demonstração: arte abstrata gerada aqui, sem fotos de pessoas reais)
+  if (typeof document !== 'undefined') {
+    const art = (w, h, hue, k) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d');
+      const g = x.createLinearGradient(0, 0, w, h); g.addColorStop(0, `hsl(${hue},62%,86%)`); g.addColorStop(1, `hsl(${(hue + 40) % 360},55%,62%)`); x.fillStyle = g; x.fillRect(0, 0, w, h);
+      x.lineCap = 'round'; for (let i = 0; i < 26; i++) { x.strokeStyle = `hsla(${(hue + i * 7) % 360},70%,${40 + (i % 5) * 9}%,.35)`; x.lineWidth = w * (0.01 + (i % 4) * 0.008); x.beginPath(); const sx = (i / 26) * w; x.moveTo(sx, -10); x.bezierCurveTo(sx + w * 0.3 * Math.sin(i + k), h * 0.35, sx - w * 0.25 * Math.cos(i * k), h * 0.7, sx + w * 0.1, h + 10); x.stroke(); }
+      x.fillStyle = 'rgba(255,255,255,.85)'; x.font = `600 ${Math.round(w * 0.06)}px Inter, sans-serif`; x.fillText('demonstração', w * 0.06, h * 0.94);
+      const d = c.toDataURL('image/webp', 0.72); return d.startsWith('data:image/webp') ? d : c.toDataURL('image/jpeg', 0.72); };
+    [['p_july', 330, 'Mechas loiro perolado'], ['p_july', 20, 'Morena iluminada'], ['p_july', 350, 'Corte long bob'], ['p_bia', 200, 'Escova modelada'], ['p_bia', 280, 'Hidratação profunda'], ['p_ana', 0, 'Unhas em gel nude'], ['p_ana', 310, 'Francesinha'], ['p_carla', 30, 'Design de sobrancelha']].forEach(([pid, hue, cap], i) => {
+      try { const id = `gal${i + 1}`; const at = Date.now() - i * 86400000;
+        put('gallery', id, { professionalId: pid, thumb: art(320, 400, hue, i + 1), caption: cap, createdAt: at, order: at, by: 'u_july' });
+        put('galleryFull', id, { professionalId: pid, data: art(800, 1000, hue, i + 1), createdAt: at }); } catch {}
+    });
+  }
+  // backup automático (na demonstração, só a lista das cópias que o robô guardaria)
+  { const list = Array.from({ length: 30 }, (_, i) => { const d = addDays(t, -i); return { date: d, bytes: 2400000 + i * 3100, at: Date.now() - i * 86400000 - 4 * 3600000 }; });
+    put('settings', 'backup', { list, keepDays: 30, last: { date: list[0].date, at: list[0].at, docs: 18342, bytes: list[0].bytes, reason: 'diário' }, error: null, updatedAt: Date.now() }); }
+  // vales-presente: um vendido no balcão (ativo) e um pedido pelo link aguardando o Pix
+  { const sold = addDays(t, -12);
+    put('giftCards', 'PRESENTE', { value: 150, balance: 150, status: 'ativo', origin: 'balcao', fromName: 'Marcos Andrade', fromPhone: '5548991230000', toName: 'Luciana Andrade', message: 'Feliz aniversário, meu amor!', createdAt: Date.now() - 12 * 86400000, paidAt: Date.now() - 12 * 86400000, method: 'pix', expiresAt: addDays(sold, 180), by: 'u_july' });
+    put('finance', 'gc_PRESENTE', { type: 'in', category: 'Vale-presente', description: 'Vale-presente PRES-ENTE — Marcos Andrade', amount: 150, date: sold, method: 'pix', status: 'pago', giftId: 'PRESENTE', createdAt: Date.now() - 12 * 86400000, by: 'u_july' });
+    put('giftCards', 'MAE2026X', { value: 100, balance: 100, status: 'aguardando', origin: 'online', fromName: 'Fernanda Rocha', fromPhone: '5548998887766', toName: 'Dona Célia', message: 'Para a melhor mãe do mundo', createdAt: Date.now() - 3 * 3600000, expiresAt: addDays(t, 180) }); }
   put('waitlist', 'w1', { name: 'Paula Vieira', phone: '5511974441234', serviceId: 's13', serviceName: 'Lash lifting', professionalId: 'p_carla', professionalName: 'Carla Mendes', dateFrom: t, dateTo: addDays(t, 10), period: 'tarde', notes: 'Só consigo depois das 14h', status: 'ativa', origin: 'online', createdAt: Date.now() - 2 * 86400000 });
   put('waitlist', 'w2', { name: 'Marina Prado', phone: '5511975552345', serviceId: 's4', serviceName: 'Mechas / luzes', professionalId: 'p_july', professionalName: 'July Zanin', dateFrom: t, dateTo: addDays(t, 5), period: 'manha', notes: '', status: 'ativa', origin: 'online', createdAt: Date.now() - 86400000 });
   put('waitlist', 'w3', { name: 'Clara Nogueira', phone: '5511976663456', serviceId: 's9', serviceName: 'Pé e mão', professionalId: 'any', professionalName: '', dateFrom: addDays(t, 1), dateTo: addDays(t, 7), period: 'qualquer', notes: 'Sábado de preferência', status: 'ativa', origin: 'painel', createdAt: Date.now() - 3 * 3600000 });

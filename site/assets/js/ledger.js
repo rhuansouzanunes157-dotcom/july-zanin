@@ -2,6 +2,7 @@
 // Tudo que mexe em dinheiro passa por aqui, para que painel, testes e robô sigam a mesma regra.
 import { S } from './app.js';
 import { stockLogOps } from './stock.js';
+import { undoCreditOps } from './loyalty.js';
 import { round2, sum, today, money, esc, fmtDate, PAY_METHODS } from './util.js';
 
 // Ids fixos: o mesmo fato financeiro nunca gera dois lançamentos (clique duplo, dois aparelhos, robô + painel).
@@ -61,6 +62,7 @@ export async function reopenOps(a, { by } = {}) {
   for (const [pid, q] of Object.entries(moves)) if (q) ops.push({ op: 'update', path: 'products', id: pid, data: { stock: S.db.INC(q) } });
   const now = Date.now();
   ops.push(...stockLogOps(moves, 1, 'estorno', { ref: a.id, reason: `${a.serviceName} — ${a.clientName}`, now }));
+  ops.push(...undoCreditOps(a));
   ops.push({ op: 'update', path: 'appointments', id: a.id, data: { status: 'confirmado', checkout: S.db.DELETE, commissionValue: S.db.DELETE, commissionPct: S.db.DELETE, completedAt: S.db.DELETE, reopenedAt: now, reopenedBy: by || null, updatedAt: now } });
   if (a.clientPhone) ops.push({ op: 'set', path: `clientIndex/${a.clientPhone}/bookings`, id: a.id, data: { status: 'confirmado' }, merge: true });
   return ops;
@@ -129,7 +131,7 @@ export function auditFinance() {
     const list = finByAppt.get(a.id) || [];
     if (!fin.length) break; // sem acesso ao financeiro
     const got = round2(sum(list.filter((f) => f.type === 'in' && ['Atendimento', 'Venda de produto', 'Gorjeta'].includes(f.category)), (f) => f.amount));
-    const exp = round2(Math.max(0, (a.checkout.total || 0) - (a.checkout.deposit || 0)) + (Number(a.checkout.tip) || 0));
+    const exp = round2(Math.max(0, (a.checkout.total || 0) - (a.checkout.deposit || 0) - (Number(a.checkout.credit) || 0)) + (Number(a.checkout.tip) || 0));
     if (Math.abs(got - exp) > 0.009 && a.date >= S.since) mismatch.push({ apptId: a.id, label: `${a.clientName} · ${fmtDate(a.date, { short: true })} · esperado ${money(exp)}, lançado ${money(got)}`, value: round2(exp - got) });
     const st = checkoutStatusFrom(list);
     if (list.length && st !== (a.checkout.paidStatus || 'pago')) mismatch.push({ apptId: a.id, label: `${a.clientName} · ${fmtDate(a.date, { short: true })} · atendimento diz "${a.checkout.paidStatus}", financeiro diz "${st}"`, value: 0 });

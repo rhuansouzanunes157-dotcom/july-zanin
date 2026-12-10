@@ -24,11 +24,19 @@ export const MODULES = {
   estoque: { label: 'Estoque e venda de produtos', group: 'Gestão' },
   relatorios: { label: 'Relatórios completos e exportação', group: 'Gestão' },
   vitrine: { label: 'Vitrine de produtos na página de agendamento', group: 'Atendimento' },
+  galeria: { label: 'Galeria de trabalhos na página de agendamento', group: 'Atendimento' },
+  fidelidade: { label: 'Fidelidade com cashback', group: 'Atendimento' },
+  vales: { label: 'Vale-presente digital', group: 'Atendimento' },
+  metas: { label: 'Metas da equipe', group: 'Gestão' },
+  push: { label: 'Notificações no celular', group: 'Gestão' },
+  gcal: { label: 'Sincronizar com o Google Agenda', group: 'Gestão' },
+  backup: { label: 'Backup diário automático', group: 'Gestão' },
+  unidades: { label: 'Várias unidades (filiais)', group: 'Gestão' },
 };
 
-const BASE = ['agenda', 'online', 'clientes', 'ficha', 'whatsapp', 'waMenu', 'financeiro'];
-const EXP = [...BASE, 'espera', 'pix', 'equipe', 'comissoes', 'estoque'];
-const PLUS = [...EXP, 'pacotes', 'campanhas', 'satisfacao', 'contas', 'relatorios', 'vitrine', 'mercadopago', 'ia'];
+const BASE = ['agenda', 'online', 'clientes', 'ficha', 'whatsapp', 'waMenu', 'financeiro', 'push', 'backup'];
+const EXP = [...BASE, 'espera', 'pix', 'equipe', 'comissoes', 'estoque', 'fidelidade', 'metas', 'galeria'];
+const PLUS = [...EXP, 'pacotes', 'campanhas', 'satisfacao', 'contas', 'relatorios', 'vitrine', 'mercadopago', 'ia', 'vales', 'gcal', 'unidades'];
 export const PLANS = {
   individual: { label: 'Individual', desc: 'Para a profissional que atende sozinha.', maxPros: 1, modules: BASE },
   expansao: { label: 'Expansão', desc: 'Para o salão com equipe crescendo.', maxPros: 5, modules: EXP },

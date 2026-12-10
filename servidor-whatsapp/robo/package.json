@@ -5,7 +5,15 @@
   "type": "module",
   "description": "Robô de WhatsApp (Evolution API) para o painel do salão",
   "main": "src/index.js",
-  "scripts": { "start": "node src/index.js" },
-  "engines": { "node": ">=20" },
-  "dependencies": { "firebase-admin": "^14.6.0" }
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.6.0",
+    "google-auth-library": "^11.4.0",
+    "web-push": "^4.0.0"
+  }
 }

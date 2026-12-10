@@ -39,7 +39,7 @@ export default {
           <div class="cx-grid mt-s">${METHODS.filter((k) => k === 'dinheiro' || meExp.exp[k] || mine.counted?.[k]).map((k) => `<div class="cx-m"><span class="tiny muted">${PAY_METHODS[k]}</span><b>${money(meExp.exp[k])}</b>${mine.counted ? `<span class="tiny">informado ${money(mine.counted[k] || 0)} · ${fmtDiff(round2((mine.counted[k] || 0) - meExp.exp[k]))}</span>` : ''}</div>`).join('')}</div>
           <div class="small muted mt-s">Troco inicial ${money(meExp.opening)}${meExp.supr ? ` · suprimento ${money(meExp.supr)}` : ''}${meExp.sangria ? ` · sangria ${money(meExp.sangria)}` : ''}${meExp.entrega ? ` · entregue à admin ${money(meExp.entrega)}` : ''} · ${meExp.list.length} lançamento(s)</div>
           ${meExp.moves.length ? `<div class="cx-moves mt-s">${sortBy(meExp.moves, 'at').map((m) => `<div class="row small"><span class="nowrap muted">${fmtDateTime(m.at).split(' ').pop()}</span><span class="grow">${esc(MOVE_KINDS[m.kind] || m.kind)}${m.reason ? ` — ${esc(m.reason)}` : ''}</span><b class="nowrap">${m.kind === 'suprimento' ? '+' : '−'} ${money(m.amount)}</b></div>`).join('')}</div>` : ''}
-          ${mine.checkNote ? `<div class="alert info mt-s small">${icon('chat')} ${esc(mine.checkNote)}</div>` : ''}
+          ${mine.checkNote ? `<div class="alert info mt-s small">${icon('info')} ${esc(mine.checkNote)}</div>` : ''}
           <div class="row wrap mt" style="gap:8px">${mine.status === 'aberto' && !closed ? `
             <button class="btn btn-ghost btn-sm" id="cx-opening">Troco inicial</button>
             <button class="btn btn-ghost btn-sm" data-mv="suprimento">+ Suprimento</button>

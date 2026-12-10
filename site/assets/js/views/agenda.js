@@ -1,10 +1,11 @@
+import { multiUnit, unitsOf, proInUnit } from '../units.js';
 import { S } from '../app.js';
 import { esc, today, addDays, fmtDate, fmtDateRel, toMin, toHHMM, nowMin, weekStart, DOW_SHORT, parseYmd, MONTHS, STATUS, firstName, money, sortBy, sum } from '../util.js';
 import { icon, empty } from '../ui.js';
 import { hoursFor } from '../schedule.js';
 import { openAppt, openApptForm, openBlockForm, removeBlock } from '../modals.js';
 
-const st = { date: today(), mode: window.innerWidth < 760 ? 'lista' : 'dia', hidden: new Set(), weekPro: null };
+const st = { date: today(), mode: window.innerWidth < 760 ? 'lista' : 'dia', hidden: new Set(), weekPro: null, unit: '' };
 const PX = 1.6; // pixels por minuto
 
 function lanes(items) {
@@ -70,7 +71,9 @@ export default {
   },
   render(el, app, { params }) {
     if (params.date && params.date !== st._lastParam) { st.date = params.date; st._lastParam = params.date; }
-    const all = app.visiblePros().filter((p) => p.active !== false);
+    const units = multiUnit(S.salon, (m) => app.has(m)) && app.can('agendaAll') ? unitsOf(S.salon) : [];
+    if (st.unit && !units.some((u) => u.id === st.unit)) st.unit = '';
+    const all = app.visiblePros().filter((p) => p.active !== false && proInUnit(p, st.unit));
     if (!st.weekPro || !all.find((p) => p.id === st.weekPro)) st.weekPro = S.myPro && all.find((p) => p.id === S.myPro) ? S.myPro : all[0]?.id;
     const pros = all.filter((p) => !st.hidden.has(p.id));
     const isWeek = st.mode === 'semana';
@@ -128,6 +131,7 @@ export default {
         ${isWeek && st.mode === 'semana' && all.length > 1 ? `<select id="ag-wpro" style="width:auto;min-height:36px;padding:6px 34px 6px 12px">${all.map((p) => `<option value="${p.id}" ${p.id === st.weekPro ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : ''}
         <span class="small muted" style="margin-left:auto">${dayAppts.length} atendimento(s)${app.can('finance') || !app.can('agendaAll') ? ` · ${money(dayTotal)}` : ''}</span>
       </div>
+      ${units.length ? `<div class="chips mb unit-chips"><button class="chip ${!st.unit ? 'on' : ''}" data-unit="">Todas as unidades</button>${units.map((u) => `<button class="chip ${st.unit === u.id ? 'on' : ''}" data-unit="${u.id}">${icon('map', 13)} ${esc(u.name)}</button>`).join('')}</div>` : ''}
       ${!isWeek && all.length > 1 ? `<div class="pro-filter mb">${all.map((p) => `<button class="pro-chip ${st.hidden.has(p.id) ? 'off' : 'on'}" data-pro="${p.id}" style="--c:${p.color}"><span class="dot" style="--c:${p.color};width:22px;height:22px"></span>${esc(firstName(p.name))}</button>`).join('')}</div>` : ''}
       ${body}
       <div class="legend"><span><span class="dot" style="background:var(--info)"></span>Tracejado = aguardando confirmação</span><span>${icon('link', 12)} agendou online</span><span>${icon('check', 12)} confirmado</span><span>${icon('dollar', 12)} pagamento pendente</span><span>Clique num horário vazio para agendar</span></div>`;
@@ -138,6 +142,7 @@ export default {
     el.querySelector('#ag-pick').onchange = (e) => { if (e.target.value) { st.date = e.target.value; app.refresh(); } };
     el.querySelectorAll('[data-mode]').forEach((b) => b.onclick = () => { st.mode = b.dataset.mode; app.refresh(); });
     el.querySelector('#ag-wpro')?.addEventListener('change', (e) => { st.weekPro = e.target.value; app.refresh(); });
+    el.querySelectorAll('[data-unit]').forEach((b) => b.onclick = () => { st.unit = b.dataset.unit; st.hidden.clear(); app.refresh(); });
     el.querySelectorAll('[data-pro]').forEach((b) => b.onclick = () => { const id = b.dataset.pro; st.hidden.has(id) ? st.hidden.delete(id) : st.hidden.add(id); if (st.hidden.size === all.length) st.hidden.delete(id); app.refresh(); });
     el.querySelectorAll('[data-goday]').forEach((b) => b.onclick = () => { st.date = b.dataset.goday; st.mode = 'dia'; app.refresh(); });
     el.querySelectorAll('[data-appt]').forEach((x) => x.onclick = (e) => { e.stopPropagation(); openAppt(x.dataset.appt); });

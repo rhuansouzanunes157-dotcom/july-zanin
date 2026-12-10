@@ -213,5 +213,5 @@ export const DEFAULT_HOURS = {
 };
 
 export const SERVICE_CATEGORIES = ['Cabelo', 'Coloração', 'Tratamentos', 'Unhas', 'Sobrancelhas e cílios', 'Maquiagem', 'Estética', 'Outros'];
-export const EXPENSE_CATEGORIES = ['Aluguel', 'Produtos', 'Comissões', 'Devolução de sinal', 'Devolução de pacote', 'Salários', 'Contas (água/luz/internet)', 'Marketing', 'Impostos', 'Manutenção', 'Taxas de cartão', 'Outros'];
-export const INCOME_CATEGORIES = ['Atendimento', 'Sinal', 'Venda de produto', 'Pacote', 'Gorjeta', 'Outros'];
+export const EXPENSE_CATEGORIES = ['Aluguel', 'Produtos', 'Comissões', 'Devolução de sinal', 'Devolução de pacote', 'Devolução de vale', 'Salários', 'Contas (água/luz/internet)', 'Marketing', 'Impostos', 'Manutenção', 'Taxas de cartão', 'Outros'];
+export const INCOME_CATEGORIES = ['Atendimento', 'Sinal', 'Venda de produto', 'Pacote', 'Gorjeta', 'Vale-presente', 'Outros'];

@@ -1,4 +1,5 @@
 import { openProofs, pendingProofs } from '../proofs.js';
+import { suggestedClients, blockLimit } from '../block.js';
 import { S } from '../app.js';
 import { esc, money, today, addDays, fmtDate, fmtDateRel, monthStart, monthEnd, addMonths, sum, sortBy, STATUS, birthdayKey, firstName, nowMin, toMin, DOW, MONTHS, parseYmd, pct } from '../util.js';
 import { icon, empty, avatar, copyText } from '../ui.js';
@@ -6,8 +7,20 @@ import { openAppt, openApptForm, openClient } from '../modals.js';
 import { matchesFor } from './espera.js';
 import { auditFinance } from '../ledger.js';
 import { dueSummary, pendingAll } from '../contas.js';
-import { panelTour, fullTourSecs, fmtMin } from '../tour.js';
+import { quickTour, quickSecs, fmtMin } from '../tour.js';
+import { goalsCard, bindGoals, openGoals } from '../goals.js';
+import { setupSteps } from './ajuda.js';
 
+function setupCard(app) {
+  if (!app.can('settings')) return '';
+  try { if (localStorage.getItem(`jz_setup_hide_${S.user?.uid}`)) return ''; } catch {}
+  const steps = setupSteps(app); const done = steps.filter((x) => x[1]).length;
+  if (done === steps.length) return '';
+  const next = steps.filter((x) => !x[1]).slice(0, 3);
+  return `<div class="card card-pad setup-card" id="in-setup"><div class="row between wrap"><b>${icon('sparkle', 18)} Primeiros passos · ${done} de ${steps.length}</b><span class="row" style="gap:10px"><a href="#/ajuda" class="small">Ver todos</a><button class="link-btn small" id="su-hide">Ocultar</button></span></div>
+    <div class="man-prog"><div style="width:${(done / steps.length) * 100}%"></div></div>
+    <div class="su-next">${next.map(([t, , href, act]) => href ? `<a href="${href}" class="su-item">${icon('chevR', 15)} ${esc(t)}</a>` : `<button type="button" class="su-item" data-su="${act}">${icon('copy', 15)} ${esc(t)}</button>`).join('')}</div></div>`;
+}
 function greeting() { const h = new Date().getHours(); return h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite'; }
 
 export default {
@@ -15,7 +28,7 @@ export default {
   subtitle: () => fmtDate(today(), { long: true }),
   actions: (app) => app.can('agendaEdit') ? `<button class="btn btn-primary" id="q-new">${icon('plus')} <span class="hide-m">Novo agendamento</span></button>` : '',
   bindActions: (el) => { el.querySelector('#q-new')?.addEventListener('click', () => openApptForm()); },
-  render(el, app) {
+  render(el, app, { params } = {}) {
     const t = today();
     const mine = !app.can('agendaAll');
     const appts = S.appts.filter((a) => !mine || a.professionalId === S.myPro);
@@ -52,6 +65,7 @@ export default {
 
     // alertas
     const alerts = [];
+    { const sug = app.can('clients') ? suggestedClients() : []; if (sug.length) alerts.push(`<a href="#/clientes?f=bloqueadas" class="alert warn" id="in-block">${icon('lock')}<div><b>${sug.length} cliente(s) com ${blockLimit()} faltas ou mais</b><br><span class="small">${sug.slice(0, 3).map((c) => esc(c.name)).join(', ')}${sug.length > 3 ? '…' : ''}. Veja se quer bloquear o agendamento online.</span></div></a>`); }
     if (app.can('stock')) {
       const low = S.products.filter((p) => p.active !== false && p.controls !== false && Number(p.stock) <= Number(p.minStock || 0));
       if (low.length) alerts.push(`<a href="#/estoque" class="alert warn">${icon('box')}<div><b>${low.length} produto(s) com estoque baixo</b><br><span class="small">${low.slice(0, 4).map((p) => esc(p.name)).join(', ')}</span></div></a>`);
@@ -125,7 +139,8 @@ export default {
     let showTour = false; try { showTour = !localStorage.getItem(tourKey); } catch {}
     if (app.can('finance') && pendingProofs().length) alerts.unshift(`<a href="#/inicio" class="alert warn" id="in-proofs">${icon('image')}<div><b>${pendingProofs().length} comprovante(s) de Pix a conferir</b><br><span class="small">${pendingProofs().slice(0, 3).map((p) => `${esc(p.clientName)} · ${money(p.expected)}`).join(' · ')}</span></div></a>`);
     el.innerHTML = `
-      ${showTour ? `<div class="card tour-offer">${icon('sparkle', 22)}<div class="grow"><b>Novo por aqui?</b><span class="small muted">Faça o tour guiado (cerca de ${fmtMin(fullTourSecs(app))}, dá para parar e continuar depois) e conheça cada tela e cada janela. O manual completo fica em "Manual", no menu.</span></div><button class="btn btn-primary btn-sm" id="tour-go">${icon('play', 16)} Fazer o tour</button><button class="btn btn-ghost btn-sm" id="tour-no">Agora não</button></div>` : ''}
+      ${showTour ? `<div class="card tour-offer">${icon('sparkle', 22)}<div class="grow"><b>Novo por aqui?</b><span class="small muted">Faça o tour rápido (cerca de ${fmtMin(quickSecs(app))}) com o essencial do seu dia a dia. Depois, o botão ? de cada tela explica aquela tela por completo.</span></div><button class="btn btn-primary btn-sm" id="tour-go">${icon('play', 16)} Fazer o tour</button><button class="btn btn-ghost btn-sm" id="tour-no">Agora não</button></div>` : ''}
+      ${setupCard(app)}
       <div class="hello"><h2>${greeting()}, ${esc(firstName(S.me?.name))}! 💕</h2>
         <p>${todayList.length ? `Hoje ${mine ? 'você tem' : 'o salão tem'} <b>${todayList.length}</b> atendimento(s)${pendingConfirm ? ` · ${pendingConfirm} de hoje e amanhã sem confirmação da cliente` : ''}.` : 'Nenhum atendimento hoje até agora.'}</p></div>
       <div class="kpis">
@@ -150,6 +165,7 @@ export default {
           ${app.can('finance') || mine ? `<div class="card"><div class="card-h"><h3>Faturamento — últimos 14 dias</h3><span class="small muted">${money(sum(dayRev))}</span></div><div class="card-b">
             <div class="bars">${dayRev.map((v, i) => `<div class="b ${days[i] === t ? 'today' : ''}" style="height:${Math.max(2, (v / maxRev) * 100)}%" title="${fmtDate(days[i])}: ${money(v)}"></div>`).join('')}</div>
             <div class="bars-x">${days.map((d) => `<span>${DOW[parseYmd(d).getDay()][0]}</span>`).join('')}</div></div></div>` : ''}
+          ${goalsCard()}
           ${ranking}
         </div>
         <div class="dash-col">
@@ -165,10 +181,14 @@ export default {
         </div>
       </div>`;
     el.querySelector('#in-proofs')?.addEventListener('click', (e) => { e.preventDefault(); openProofs(app); });
-    el.querySelector('#tour-go')?.addEventListener('click', () => panelTour(app));
+    el.querySelector('#tour-go')?.addEventListener('click', () => quickTour(app));
     el.querySelector('#tour-no')?.addEventListener('click', () => { try { localStorage.setItem(tourKey, '1'); } catch {} app.refresh(); });
     el.querySelectorAll('[data-appt]').forEach((x) => x.onclick = (e) => { e.stopPropagation(); openAppt(x.dataset.appt); });
     el.querySelectorAll('[data-client]').forEach((x) => x.onclick = () => openClient(x.dataset.client));
+    bindGoals(el);
+    if (params?.goals) { history.replaceState(null, '', '#/inicio'); setTimeout(() => openGoals(), 200); }
+    el.querySelector('[data-su="copy"]')?.addEventListener('click', () => { copyText(app.bookingUrl(), 'Link copiado! Cole na bio do Instagram.'); try { localStorage.setItem('jz_link_copied', '1'); } catch {} app.refresh(); });
+    el.querySelector('#su-hide')?.addEventListener('click', () => { try { localStorage.setItem(`jz_setup_hide_${S.user?.uid}`, '1'); } catch {} app.refresh(); });
     el.querySelector('#copy-link').onclick = () => copyText(app.bookingUrl(), 'Link copiado!');
   },
 };

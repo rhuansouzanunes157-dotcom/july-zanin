@@ -15,6 +15,7 @@ async function login(email) {
   p.on('console', (m) => { if (m.type() === 'error') errors.push(`[console] ${m.text()}`); });
   p.on('pageerror', (e) => errors.push('[pageerror] ' + e.message));
   await p.goto(base + '/index.html'); await p.click(`[data-demo="${email}"]`); await p.waitForSelector('#view'); await p.waitForTimeout(900);
+  await p.evaluate(() => import('./assets/js/app.js').then((m) => m.S.db.update('settings', 'salon', { loyalty: { on: false } }))); await p.waitForTimeout(300); // valores sem cashback
   return p;
 }
 const db = (p) => p.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v4')));
@@ -101,8 +102,8 @@ ok('6b fechar o dia bloqueado até conferir todos', await j.$eval('#cx-close-day
 await j.screenshot({ path: `${shots}/cx-admin.png`, fullPage: true });
 // confere todos (Recepção e quem mais recebeu hoje)
 for (let i = 0; i < 6; i++) {
-  const btn = await j.$('#cx-team [data-check]:text("Conferir")');
-  if (!btn) break;
+  const btn = j.locator('#cx-team [data-check]:text("Conferir")').first();
+  if (!(await btn.count())) break;
   await btn.click(); await j.waitForSelector('#ck-ok');
   if (await j.$('[data-cnt]')) { for (const inp of await j.$$('[data-cnt]')) { const k = await inp.getAttribute('data-cnt'); const exp = await j.evaluate((k) => document.querySelector(`[data-cnt="${k}"]`).closest('.cx-count').querySelector('.tiny').textContent.replace(/[^\d,]/g, ''), k); await inp.fill(exp); } }
   await j.fill('#ck-note', 'Combinado descontar no vale'); await j.click('#ck-ok'); await j.waitForTimeout(500);

@@ -6,7 +6,7 @@ const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome'
 const errors = []; let pass = 0;
 const ok = (name, cond, info) => { console.log(cond ? 'OK  ' : 'FAIL', name, info !== undefined && !cond ? JSON.stringify(info).slice(0, 1500) : ''); if (!cond) errors.push('FAIL ' + name); else pass++; };
 const shots = '/tmp/shots/tour'; await import('node:fs').then((fs) => fs.mkdirSync(shots, { recursive: true }));
-const SIZES = (process.env.SIZES || '390x844,1366x768').split(',').map((s) => s.split('x').map(Number));
+const SIZES = (process.env.SIZES || '390x844,1366x768').split(',').map((s) => s.split('x').map(Number)).filter(([w]) => w);
 const SHOT = process.env.SHOT === '1';
 
 for (const [W, H] of SIZES) {
@@ -75,6 +75,31 @@ for (const [W, H] of SIZES) {
   await p.keyboard.press('Escape'); await p.waitForTimeout(300);
   ok(`[${W}] Esc fecha o tour`, !(await p.$('.tour')));
   await ctx.close();
+}
+// tour rápido por tipo de acesso
+for (const [email, must, mustNot] of [['july@demo.com', ['Caixas da equipe', 'Acesso', 'Link de agendamento'], []], ['recepcao@demo.com', ['Meu caixa', 'Buscar', 'Como ela pagou'], ['Caixas da equipe', 'Equipe']], ['ana@demo.com', ['Comissões', 'Horário aberto'], ['Caixas da equipe', 'Meu caixa']]]) {
+  for (const [W, H] of [[390, 844], [1366, 768]]) {
+    const ctx = await browser.newContext({ viewport: { width: W, height: H } }); const p = await ctx.newPage();
+    p.on('pageerror', (e) => errors.push(`[quick ${email} ${W}] ${e.message}`));
+    await p.goto(base + '/index.html'); await p.evaluate(() => localStorage.clear());
+    await p.goto(base + '/index.html'); await p.click(`[data-demo="${email}"]`); await p.waitForSelector('#view'); await p.waitForTimeout(900);
+    ok(`[${W}] ${email}: Início oferece o tour rápido`, !!(await p.$('#tour-go')));
+    await p.click('#tour-go'); await p.waitForSelector('.tour-pop');
+    const titles = []; const lost = []; let n = 0;
+    while (await p.$('.tour') && n < 40) {
+      await p.waitForFunction(() => !document.querySelector('.tour-pop.busy'), null, { timeout: 8000 }).catch(() => {}); await p.waitForTimeout(450);
+      const i = await p.evaluate(() => ({ t: document.querySelector('.tour-pop h3')?.textContent, c: document.querySelector('.tour').classList.contains('centered'), hdr: document.querySelector('.tour-n')?.textContent }));
+      titles.push(i.t); if (i.c && !/Oi,|Pronto/.test(i.t)) lost.push(i.t);
+      if (n === 0) ok(`[${W}] ${email}: tour rápido leva 2 a 3 min`, /faltam ~[23] min/.test(i.hdr), i.hdr);
+      await p.click('[data-t="next"]').catch(() => {}); n++;
+    }
+    ok(`[${W}] ${email}: tour rápido termina (${n} passos)`, n >= 6 && n <= 16 && !(await p.$('.tour')), titles);
+    ok(`[${W}] ${email}: mostra o que é do acesso`, must.every((x) => titles.includes(x)) && !mustNot.some((x) => titles.includes(x)), titles);
+    ok(`[${W}] ${email}: todo passo acha o que mostra`, !lost.length, lost);
+    await p.reload(); await p.waitForSelector('#view'); await p.waitForTimeout(600);
+    ok(`[${W}] ${email}: não oferece de novo depois de feito`, !(await p.$('#tour-go')));
+    await ctx.close();
+  }
 }
 await browser.close();
 console.log(errors.length ? `\n${errors.length} problema(s):\n${errors.join('\n')}` : `\nTUDO OK (${pass})`);

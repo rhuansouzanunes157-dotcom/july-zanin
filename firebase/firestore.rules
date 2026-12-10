@@ -88,6 +88,21 @@ service cloud.firestore {
       allow write: if false; // só o robô (Admin SDK)
     }
 
+    match /settings/push {
+      allow read: if isUser();
+      allow write: if false; // o robô publica a chave pública (Admin SDK)
+    }
+    // notificações: cada pessoa inscreve os próprios aparelhos
+    match /pushSubs/{id} {
+      allow read, delete: if isUser() && resource.data.uid == request.auth.uid;
+      allow create: if isUser() && data().uid == request.auth.uid && data().endpoint is string && data().endpoint.matches('^https://.*') && data().endpoint.size() < 1000;
+      allow update: if isUser() && resource.data.uid == request.auth.uid && data().uid == request.auth.uid;
+    }
+    match /pushTests/{id} {
+      allow create: if isUser() && data().uid == request.auth.uid && onlyKeys(['uid', 'createdAt']);
+      allow read, update, delete: if false;
+    }
+
     // ---------------- usuários e equipe ----------------
     match /users/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid || can('team'));
@@ -226,6 +241,7 @@ service cloud.firestore {
         && data().notes is string && data().notes.size() <= 500
         && data().reminders.size() == 0
         && get(path('settings', 'salon')).data.get('publicBookingOn', true) == true
+        && !exists(path('blockedPhones', data().clientPhone))
         && exists(path('services', data().serviceId))
         && get(path('services', data().serviceId)).data.get('active', true) == true
         && get(path('services', data().serviceId)).data.get('online', true) == true
@@ -267,6 +283,93 @@ service cloud.firestore {
     match /linkReq/{id} {
       allow create: if !isUser() && onlyKeys(['phone', 'createdAt']) && isPhone(data().phone) && data().createdAt is int;
       allow read, update, delete: if false;
+    }
+
+    // Clientes bloqueadas para agendar online (só o telefone e a data; o motivo fica na ficha)
+    // galeria de trabalhos (pública): miniatura em gallery, foto grande em galleryFull
+    match /gallery/{id} {
+      allow read: if true;
+      allow create, update: if (can('team') || (isUser() && data().professionalId == myPro())) && data().thumb is string && data().thumb.size() < 60000;
+      allow delete: if can('team') || (isUser() && resource.data.professionalId == myPro());
+    }
+    match /galleryFull/{id} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if (can('team') || (isUser() && data().professionalId == myPro())) && data().data is string && data().data.size() < 400000;
+      allow delete: if can('team') || (isUser() && resource.data.professionalId == myPro());
+    }
+    // Google Agenda: a agenda de cada profissional (e-mail) e a situação que o robô informa
+    match /gcalLinks/{proId} {
+      allow read: if can('team') || (isUser() && myPro() == proId);
+      allow write: if can('team') || (isUser() && myPro() == proId);
+    }
+    match /gcalStatus/{proId} {
+      allow read: if can('team') || (isUser() && myPro() == proId);
+      allow write: if false;
+    }
+    match /gcalTests/{id} {
+      allow create: if (can('team') || (isUser() && myPro() == data().proId)) && onlyKeys(['proId', 'createdAt']);
+      allow read, update, delete: if false;
+    }
+    match /settings/gcal {
+      allow read: if isUser();
+      allow write: if false;
+    }
+    // backup diário feito pelo robô: a admin vê as datas e pede backup/restauração
+    match /settings/backup {
+      allow read: if can('settings');
+      allow write: if false;
+    }
+    match /backupCmds/{id} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && data().cmd in ['agora', 'restaurar'] && data().status == 'pendente' && data().by == request.auth.uid
+        && (data().cmd == 'agora' || (data().date is string && data().date.matches('^[A-Za-z0-9-]{8,60}$')));
+      allow update, delete: if false;
+    }
+    match /goals/{month} {
+      allow read: if isUser();
+      allow write: if can('team') && month.matches('^[0-9]{4}-[0-9]{2}$');
+    }
+    // ---------------- fidelidade e vale-presente ----------------
+    match /loyalty/{id} {
+      allow read: if can('clients') || can('checkout');
+      allow create: if (can('checkout') || can('clients')) && data().kind in ['ganho', 'uso', 'ajuste'] && data().amount is number && data().amount > 0 && data().amount <= 5000 && data().clientId is string
+        && (data().kind != 'ajuste' || isAdmin());
+      allow update: if false;
+      allow delete: if can('checkout');
+    }
+    function giftCfg() { return get(path('settings', 'salon')).data.get('gift', {}); }
+    // id = código secreto do vale (8 letras/números): quem tem o código consegue ver o vale
+    match /giftCards/{code} {
+      allow get: if true;
+      allow list: if can('checkout') || can('finance') || can('clients');
+      allow create: if (can('checkout') || can('finance')) && code.matches('^[A-Z0-9]{8}$') && data().value is number && data().balance == data().value;
+      allow create: if !isUser()
+        && code.matches('^[A-Z0-9]{8}$')
+        && onlyKeys(['value', 'balance', 'status', 'origin', 'fromName', 'fromPhone', 'toName', 'message', 'createdAt', 'expiresAt'])
+        && giftCfg().get('on', false) == true && giftCfg().get('online', true) == true
+        && data().status == 'aguardando' && data().origin == 'online'
+        && data().value is number && data().balance == data().value
+        && data().value >= giftCfg().get('min', 30) && data().value <= giftCfg().get('max', 1000)
+        && isName(data().fromName) && isPhone(data().fromPhone)
+        && (!('toName' in data()) || (data().toName is string && data().toName.size() <= 80))
+        && (!('message' in data()) || (data().message is string && data().message.size() <= 300))
+        && data().createdAt is int && isDate(data().expiresAt);
+      allow update: if can('checkout') || can('finance');
+      allow delete: if isAdmin();
+    }
+    match /giftUses/{id} {
+      allow read: if can('checkout') || can('finance') || can('clients');
+      allow create: if can('checkout') && data().amount is number && data().amount > 0;
+      allow update: if false;
+      allow delete: if can('checkout');
+    }
+
+    match /blockedPhones/{phone} {
+      allow get: if true;
+      allow list: if isUser();
+      allow create, update: if can('clients') && request.resource.data.keys().hasOnly(['at']) && request.resource.data.at is int;
+      allow delete: if can('clients');
     }
 
     // Perfil mínimo por telefone: só primeiro nome + inicial (página pública diz "Olá, Ana B.") e data da ficha

@@ -231,3 +231,4 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
   .fx-intro, .fx-confetti { display: none !important; }
   .fx-in, .fx-view, .fx-ripple { animation: none !important; }
 }
+[hidden]{display:none!important}

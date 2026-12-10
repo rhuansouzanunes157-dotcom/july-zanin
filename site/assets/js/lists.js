@@ -9,8 +9,8 @@ import { INCOME_CATEGORIES, EXPENSE_CATEGORIES, SERVICE_CATEGORIES } from './def
 export const LIST_KINDS = {
   tag: { label: 'Etiquetas de clientes', one: 'etiqueta', perm: 'clients', color: true },
   svcCat: { label: 'Categorias de serviço', one: 'categoria', perm: 'catalog', defaults: SERVICE_CATEGORIES },
-  inCat: { label: 'Categorias de receita', one: 'categoria', perm: 'finance', defaults: INCOME_CATEGORIES, locked: ['Atendimento', 'Sinal', 'Venda de produto', 'Pacote', 'Gorjeta'] },
-  outCat: { label: 'Categorias de despesa', one: 'categoria', perm: 'finance', defaults: EXPENSE_CATEGORIES, locked: ['Comissões', 'Devolução de sinal', 'Devolução de pacote', 'Produtos', 'Taxas de cartão'] },
+  inCat: { label: 'Categorias de receita', one: 'categoria', perm: 'finance', defaults: INCOME_CATEGORIES, locked: ['Atendimento', 'Sinal', 'Venda de produto', 'Pacote', 'Gorjeta', 'Vale-presente'] },
+  outCat: { label: 'Categorias de despesa', one: 'categoria', perm: 'finance', defaults: EXPENSE_CATEGORIES, locked: ['Comissões', 'Devolução de sinal', 'Devolução de pacote', 'Devolução de vale', 'Produtos', 'Taxas de cartão'] },
   supplier: { label: 'Fornecedores', one: 'fornecedor', perm: 'finance' },
 };
 export const TAG_COLORS = ['#D6336C', '#C99A2E', '#7C5CC4', '#2F9E73', '#2D7FC1', '#E8590C', '#868E96', '#0CA5A5'];

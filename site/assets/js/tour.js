@@ -31,7 +31,7 @@ function findEl(s) {
  */
 export function startTour(steps, { onEnd, onStep, start = 0 } = {}) {
   endTour();
-  let i = Math.min(Math.max(0, start), steps.length - 1); let token = 0;
+  let i = Math.min(Math.max(0, start), steps.length - 1); let token = 0; let dir = 1;
   const chapters = [...new Set(steps.map((s) => s.chapter).filter(Boolean))];
   const root = document.createElement('div');
   root.className = 'tour'; root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true');
@@ -85,6 +85,7 @@ export function startTour(steps, { onEnd, onStep, start = 0 } = {}) {
     for (let k = 0; k < 25 && (s.sel || s.el) && !findEl(s); k++) await sleep(100); // espera a tela desenhar
     if (my !== token) return;
     target = findEl(s);
+    if (!target && s.optional) { const j = i + dir; if (j >= 0 && j < steps.length) { i = j; return show(); } } // passo opcional sem o elemento na tela: pula
     if (target) { const small = target.getBoundingClientRect().height < window.innerHeight * 0.45; target.style.scrollMarginTop = small ? '72px' : ''; target.scrollIntoView({ block: small ? 'start' : 'center', inline: 'nearest' }); }
     try { onStep?.(i); } catch {}
     const inScreen = s.screen ? steps.filter((x) => x.screen === s.screen) : [];
@@ -101,8 +102,8 @@ export function startTour(steps, { onEnd, onStep, start = 0 } = {}) {
     place(); requestAnimationFrame(place);
     pop.querySelector('[data-t="next"]').focus({ preventScroll: true });
   };
-  const go = (d) => { i += d; if (i < 0) i = 0; if (i >= steps.length) return endTour(true); show(); };
-  const nextScreen = () => { const cur = steps[i].screen; let j = i + 1; while (j < steps.length && steps[j].screen === cur) j++; i = j; if (i >= steps.length) return endTour(true); show(); };
+  const go = (d) => { dir = d < 0 ? -1 : 1; i += d; if (i < 0) i = 0; if (i >= steps.length) return endTour(true); show(); };
+  const nextScreen = () => { dir = 1; const cur = steps[i].screen; let j = i + 1; while (j < steps.length && steps[j].screen === cur) j++; i = j; if (i >= steps.length) return endTour(true); show(); };
   root.addEventListener('click', (e) => {
     const t = e.target.closest('[data-t]')?.dataset.t;
     if (t === 'next') go(1); else if (t === 'prev') go(-1); else if (t === 'skip') endTour(false); else if (t === 'screen') nextScreen();
@@ -155,6 +156,8 @@ export const SCREEN_TOURS = {
     { sel: nav('inicio'), title: 'Início: o resumo do dia', text: 'Sempre que abrir o sistema você cai aqui. Mostra como estão o dia e o mês e o que precisa da sua atenção.' },
     { sel: '#view .kpis', title: 'Indicadores', text: 'Atendimentos de hoje, <b>faturamento do mês</b> (comparado com o mês passado), quanto entrou hoje e o ticket médio. Embaixo: faltas, satisfação, clientes novas e sinais recebidos.' },
     { el: () => [...document.querySelectorAll('#view .dash-col .stack')].find(visible), title: 'Avisos importantes', text: 'Tudo que precisa de ação aparece aqui: <b>comprovantes de Pix para conferir</b>, contas atrasadas ou vencendo, sinal aguardando, avaliação baixa, estoque acabando. Toque no aviso para resolver.' },
+    { sel: '#in-setup', optional: true, when: (app) => app.can('settings'), title: 'Primeiros passos', text: 'Mostra o que ainda falta configurar no salão. Toque num item para ir direto à tela certa. Quando terminar tudo, o cartão some sozinho (ou toque em <b>Ocultar</b>).' },
+    { sel: '#in-goals', optional: true, module: 'metas', title: 'Metas do mês', text: 'A meta de faturamento do salão e de cada profissional, com a barra de progresso e <b>quanto falta por dia</b>. A administradora define em <b>Definir</b> ou <b>Editar</b>; cada profissional vê só a dela.' },
     { el: firstOf('#view .appt-list'), title: 'Agenda de hoje', text: 'Os horários do dia em ordem. Toque em um para confirmar, marcar chegada, finalizar e receber.' },
     { sel: '#copy-link', title: 'Link de agendamento', text: 'Copie o link e coloque na bio do Instagram e no WhatsApp. A cliente escolhe os serviços, a profissional e o horário sozinha, 24 horas por dia.' },
     { sel: '#v-actions .btn-primary', title: 'Novo agendamento', text: 'O botão mais usado do sistema: marca um horário em segundos. Ele aparece no alto de várias telas.' },
@@ -170,6 +173,7 @@ export const SCREEN_TOURS = {
     { sel: '#af-svc', title: 'Serviço', text: 'Escolha o serviço. Duração e preço vêm do cadastro, e dá para ajustar só para este horário. Dá para <b>somar mais serviços</b> no mesmo horário (ex.: escova + unha), um depois do outro.' },
     { sel: '.modal [name=professionalId]', title: 'Profissional', text: 'Só aparecem as profissionais que fazem o serviço escolhido.' },
     { sel: '#af-slots', title: 'Horários livres', text: 'O sistema calcula sozinho os horários livres naquele dia. É só tocar em um. Se escolher um horário ocupado, ele avisa e você pode salvar como <b>encaixe</b>.' },
+    { sel: '#af-rep', optional: true, el: () => document.querySelector('#af-rep')?.closest('.rep-row, .field') || document.querySelector('#af-rep'), title: 'Repetir (horário fixo)', text: 'Para a cliente que vem toda semana ou a cada 2, 3 ou 4 semanas. Escolha quantas vezes: o sistema confere cada data e avisa antes as que não dão.' },
     { sel: '#af-save', title: 'Salvar', text: 'O horário entra na agenda, some do agendamento online e a cliente recebe a confirmação no WhatsApp. (No tour nada é salvo.)' },
     { before: seq(closeModals, clickAny('#ag-block')), sel: '.modal', title: 'Bloquear horário', text: 'Para almoço, curso, médico. Escolha a profissional ou <b>o salão inteiro</b>, o dia todo ou só um período, e repita toda semana se precisar. Se já tiver cliente marcada ali, o sistema avisa antes.' },
     { before: openAppt, sel: '.modal .ap-actions', title: 'Horário aberto', text: 'Tocando num horário abrem as ações: <b>Confirmar</b>, <b>Cliente chegou</b>, <b>Finalizar e receber</b>, <b>Reagendar</b>, <b>Editar</b>, <b>Faltou</b> e <b>Cancelar</b>. Cancelando, a vaga volta para o agendamento online na hora.' },
@@ -178,6 +182,7 @@ export const SCREEN_TOURS = {
     { before: click('.modal [data-act="concluir"]'), sel: '#co-total', el: () => document.querySelector('#co-total')?.closest('.co-sec, .co-sum'), title: 'Valor e desconto', text: 'Confira o valor. Desconto em R$ ou %, sempre com o <b>motivo</b> (aparece nos relatórios). Cortesia também tem motivo.' },
     { sel: '#co-mats', el: () => document.querySelector('#co-mats')?.closest('.co-sec'), title: 'Material usado', text: 'O que o serviço gastou (ex.: 30 ml de tinta). Sai do estoque sozinho, mesmo em pedaços do frasco.' },
     { sel: '#co-lines', el: () => document.querySelector('#co-lines')?.closest('.co-sec'), title: 'Produtos vendidos', text: 'Vendeu um shampoo junto? Adicione aqui. Entra na comissão de produto e baixa do estoque.' },
+    { sel: '#co-cred', optional: true, when: (app) => app.has('fidelidade') || app.has('vales'), title: 'Cashback e vale-presente', text: 'Se a cliente tem <b>cashback</b>, ele já vem marcado para usar. Se ela trouxe um <b>vale-presente</b>, digite o código e toque em <b>Aplicar</b>. O valor sai do total na hora.' },
     { sel: '#co-pay-sec', title: 'Como ela pagou', text: 'Toque na forma: Pix, dinheiro, débito ou crédito (com parcelas). Dá para <b>dividir</b> em duas formas. No dinheiro, digite quanto ela deu e o troco aparece. A taxa da maquininha é descontada sozinha.' },
     { sel: '#co-ok', title: 'Concluir e receber', text: 'Lança no caixa de quem recebeu, calcula a comissão, baixa o estoque e mostra o recibo para mandar no WhatsApp. (No tour nada é salvo.)' },
   ] },
@@ -201,6 +206,7 @@ export const SCREEN_TOURS = {
     { before: mtab('resumo'), el: inModal('#cl-body'), title: 'Resumo', text: 'Quanto ela já gastou, de quanto em quanto tempo volta, serviços preferidos e próximos horários.' },
     { before: mtab('ficha'), el: inModal('#cl-body'), title: 'Anamnese e preferências', text: 'Alergias, química, gestação e o que ela gosta. <b>Alergia aparece em vermelho</b> na agenda. Serviços que pedem ficha mandam as perguntas na hora de agendar.' },
     { before: mtab('fotos'), el: inModal('#cl-body'), title: 'Fotos', text: 'Antes e depois de cada atendimento, para lembrar a cor e mostrar o resultado.' },
+    { before: mtab('resumo'), optional: true, sel: ['.modal #cl-blocked', '.modal [data-a="bloquear"]'], title: 'Bloquear online', text: 'Para quem falta muito: a cliente não consegue mais marcar sozinha pelo link e vê a mensagem para falar com o salão. Quem tem 3 faltas aparece como sugestão. Para liberar, <b>Desbloquear</b> com o motivo; tudo fica registrado.' },
     { before: mtab('historico'), el: inModal('#cl-body'), title: 'Histórico', text: 'Todos os atendimentos, com valor, profissional e se faltou ou cancelou.' },
   ] },
   pacotes: { title: 'Pacotes', route: '#/pacotes', module: 'pacotes', icon: 'gift', steps: [
@@ -208,6 +214,14 @@ export const SCREEN_TOURS = {
     { sel: '#pk-new', title: 'Vender pacote', text: 'Escolha a cliente, o serviço, o número de sessões, o valor e se já recebeu ou fica a receber.' },
     { el: parentOf('#view .chip[data-f]'), title: 'Filtros', text: 'Ativos, concluídos, a receber e cancelados.' },
     { el: () => firstOf('#view [data-det]')()?.closest('.card, tr, .pk-card') || firstOf('#view [data-det]')(), title: 'Cada pacote', text: '<b>Agendar</b> marca a próxima sessão já ligada ao pacote (não cobra de novo). <b>Receber</b> dá baixa no pagamento.' },
+  ] },
+  vales: { title: 'Vales-presente', route: '#/vales', module: 'vales', perm: ['checkout', 'finance'], icon: 'gift', steps: [
+    { sel: nav('vales'), title: 'Vales-presente', text: 'Vales com código para dar de presente. O dinheiro entra no caixa na venda; quando a cliente usa, o saldo do vale diminui.' },
+    { sel: '#view .kpis', title: 'Resumo', text: 'Quantos vales estão ativos, o saldo que ainda vai ser usado e os pedidos pelo link <b>aguardando Pix</b>.' },
+    { sel: '#v-actions .btn-primary', title: 'Vender vale', text: 'Venda no balcão: valor, quem compra, para quem é e a forma de pagamento. O código sai pronto para mandar no WhatsApp.' },
+    { sel: '#gc-link', optional: true, title: 'Link para vender', text: 'Copie e divulgue: a cliente escolhe o valor, paga o Pix e manda o comprovante. O vale só vale depois que você confirma.' },
+    { el: parentOf('#view .chip[data-f]'), title: 'Filtros', text: 'Ativos, aguardando pagamento, usados, vencidos ou cancelados. Busque por nome ou código.' },
+    { el: () => firstOf('#view [data-pay]')() || firstOf('#view [data-det]')(), title: 'Confirmar Pix e detalhes', text: 'Pedido pelo link: confira no banco e toque em <b>Confirmar Pix</b>. Quem comprou recebe o código no WhatsApp. Em <b>Detalhes</b>: usos, reenviar e cancelar (com devolução no caixa).' },
   ] },
   caixa: { title: 'Caixa do dia', route: '#/caixa', module: 'financeiro', perm: ['checkout', 'finance'], icon: 'cash', steps: [
     { sel: nav('caixa'), title: 'Caixa do dia', text: 'Cada pessoa que recebe dinheiro tem o <b>próprio caixa</b>. No fim do dia ela fecha o dela e você confere. Só depois o dia é fechado.' },
@@ -260,6 +274,8 @@ export const SCREEN_TOURS = {
     { sel: '.modal [name=active]', el: fieldOf('active'), title: 'Ativa', text: 'Desligue quando ela sair ou entrar de férias longas: some da agenda e do agendamento online, mas o histórico fica.' },
     { before: mtab('servicos'), el: inModal('[data-pane="servicos"]'), title: 'Serviços e comissão', text: 'Marque os serviços que ela faz e a comissão: uma padrão ou <b>diferente por serviço</b>, e a comissão de produtos.' },
     { before: mtab('horarios'), el: inModal('[data-pane="horarios"]'), title: 'Horários e folgas', text: 'Dias e horários de trabalho, intervalo e <b>exceções</b> (folga, curso, horário diferente num dia). O agendamento online respeita tudo isso.' },
+    { before: closeModals, el: firstOf('#view [data-gal]'), module: 'galeria', title: 'Trabalhos', text: 'Fotos dos trabalhos dela (até 30), que aparecem na página de agendamento em <b>Nossos trabalhos</b>. São comprimidas no celular e não custam nada.' },
+    { el: firstOf('#view [data-gcal]'), module: 'gcal', title: 'Google Agenda', text: 'Liga a agenda dela ao Google Agenda do celular: cada horário marcado, remarcado ou cancelado aparece lá em até 1 minuto.' },
     { before: closeModals, el: firstOf('#view [data-acc]'), title: 'Acesso', text: 'Cria o login da profissional e escolhe as permissões. Por padrão ela vê só a própria agenda e comissões, nunca o financeiro do salão.' },
   ] },
   servicos: { title: 'Serviços', route: '#/servicos', perm: 'catalog', icon: 'scissors', steps: [
@@ -296,27 +312,32 @@ export const SCREEN_TOURS = {
     { sel: nav('config'), title: 'Configurações', text: 'As regras do salão, separadas em abas.' },
     { before: tab('salao'), sel: '#cfg', title: 'Salão', text: 'Nome, WhatsApp, endereço, Instagram e link de avaliação do Google. Aparecem no agendamento online e nas mensagens.' },
     { before: tab('online'), el: afterTabs, title: 'Agendamento online', text: 'Antecedência mínima, até quantos dias à frente, intervalo entre horários e até quantas horas antes a cliente ainda pode cancelar sozinha.' },
+    { sel: '#cfg-links', optional: true, module: 'online', title: 'Links prontos e QR code', text: 'Link geral, <b>um por profissional</b>, um por serviço e o do vale-presente, todos com botão de copiar. O QR code é para imprimir na recepção. Embaixo, como colocar na bio e nos Stories do Instagram.' },
     { before: tab('sinal'), el: afterTabs, title: 'Sinal via Pix', text: 'Cobra um valor adiantado para reduzir faltas. Informe a chave Pix e confira no QR de teste. Com Mercado Pago a confirmação é automática; no Pix manual, você aprova o comprovante.' },
     { before: tab('pagamentos'), el: afterTabs, title: 'Pagamentos e taxas', text: 'A taxa da maquininha em cada forma (débito, crédito à vista e parcelado). Ela é descontada sozinha no financeiro.' },
+    { before: tab('fidelidade'), when: (app) => app.has('fidelidade') || app.has('vales'), el: afterTabs, title: 'Fidelidade e vales', text: '<b>Cashback</b>: a porcentagem que a cliente ganha, em quantos dias vence e quanto da conta pode pagar com ele. <b>Vale-presente</b>: valores, validade e venda pelo link.' },
     { before: tab('listas'), el: afterTabs, title: 'Listas e etiquetas', text: 'Categorias de receita e despesa, formas de pagamento, fornecedores e etiquetas. Viram as opções dos formulários, sem precisar digitar.' },
     { before: tab('ficha'), el: afterTabs, title: 'Ficha de anamnese', text: 'As perguntas que a cliente responde antes de serviços químicos. Dá para mudar, tirar e criar perguntas.' },
     { before: tab('feriados'), el: afterTabs, title: 'Feriados e fechamentos', text: 'Dias em que o salão não abre. Somem do agendamento online.' },
+    { before: tab('unidades'), module: 'unidades', el: afterTabs, title: 'Unidades', text: 'Cadastre as filiais. Com duas ou mais, a cliente escolhe a unidade no agendamento online e a agenda ganha um filtro por unidade.' },
     { before: tab('backup'), el: afterTabs, title: 'Backup', text: 'Baixe uma cópia de tudo para guardar.' },
+    { sel: '#bk-auto', optional: true, module: 'backup', title: 'Backup automático', text: 'Todo dia de madrugada o servidor guarda uma cópia, e as dos <b>últimos 30 dias</b> ficam aqui. Dá para fazer um agora ou restaurar uma data; antes de restaurar, o estado atual é guardado.' },
     { before: tab('conta'), el: afterTabs, title: 'Minha conta', text: 'Seu nome e a troca de senha.' },
+    { sel: '#acc-push', optional: true, module: 'push', title: 'Notificações no celular', text: 'Ligue para receber avisos de <b>novo agendamento online</b>, <b>cancelamento</b> e <b>comprovante de Pix</b>, mesmo com o app fechado. No iPhone, adicione o app à tela de início antes.' },
     { before: tab('plano'), el: afterTabs, title: 'Plano', text: 'O que está incluído no seu plano.' },
   ] },
   ajuda: { title: 'Manual', route: '#/ajuda', icon: 'book', steps: [
     { sel: nav('ajuda'), title: 'Manual', text: 'Ficou com dúvida? O manual explica cada tela passo a passo, com busca e perguntas frequentes.' },
-    { sel: '#man-tours', title: 'Capítulos do tour', text: 'Cada tela é um capítulo, com o tempo de cada um. Os que você já fez ficam marcados, e dá para <b>continuar de onde parou</b>. Em cada tela, o botão <b>?</b> no alto revê o tour só daquela tela.' },
+    { sel: '#man-tours', title: 'Tour rápido e explicação de cada tela', text: 'Aqui você refaz o tour rápido ou escolhe uma tela para ver a explicação completa dela. As telas que você já viu ficam marcadas.' },
   ] },
 };
-export const TOUR_ORDER = ['inicio', 'agenda', 'comprovantes', 'espera', 'clientes', 'pacotes', 'caixa', 'financeiro', 'comissoes', 'relatorios', 'equipe', 'servicos', 'estoque', 'whatsapp', 'config', 'ajuda'];
+export const TOUR_ORDER = ['inicio', 'agenda', 'comprovantes', 'espera', 'clientes', 'pacotes', 'vales', 'caixa', 'financeiro', 'comissoes', 'relatorios', 'equipe', 'servicos', 'estoque', 'whatsapp', 'config', 'ajuda'];
 
 const perms = (app, p) => !p || [].concat(p).some((k) => app.can(k));
 const allowedTour = (app, t) => (!t.module || app.has(t.module)) && perms(app, t.perm);
 function stepsOf(app, id) {
   const t = SCREEN_TOURS[id]; if (!t || !allowedTour(app, t)) return [];
-  return t.steps.map((s) => ({ ...s, screen: t.title, chapter: id, route: t.route }));
+  return t.steps.filter((s) => (!s.module || app.has(s.module)) && (!s.when || s.when(app))).map((s) => ({ ...s, screen: t.title, chapter: id, route: t.route }));
 }
 export const hasScreenTour = (app, id) => stepsOf(app, id).length > 1;
 
@@ -369,4 +390,49 @@ export function screenTour(app, id) {
   APP = app;
   const steps = stepsOf(app, id);
   if (steps.length) startTour(steps, { onStep: track(app, steps, 'screen') });
+}
+
+// ---------------------------------------------------------------------------
+// Tour rápido do primeiro acesso (2 a 3 min), diferente para cada tipo de acesso.
+// A explicação completa de cada tela fica no botão ? (e nos capítulos do Manual).
+// ---------------------------------------------------------------------------
+export const roleOf = (app) => (app.S.isAdmin ? 'admin' : app.S.me?.role === 'profissional' ? 'profissional' : 'recepcao');
+const Q = {
+  hello: (who) => ({ title: `Oi, ${who}! 💕`, text: 'Em poucos minutos você vê o essencial do dia a dia. Nada é salvo durante o tour. Depois, o botão <b>?</b> de cada tela explica aquela tela por completo.' }),
+  help: { route: '#/inicio', sel: '#tour-btn', title: 'Ficou com dúvida? Toque no ?', text: 'Em qualquer tela, o <b>?</b> explica tudo daquela tela, passo a passo. O <b>Manual</b>, no menu, tem o passo a passo escrito, perguntas frequentes e os vídeos.' },
+  end: { route: '#/inicio', title: 'Pronto! 🎉', text: 'É isso. Quando quiser aprender uma tela a fundo, toque no <b>?</b> dela.' },
+};
+const pick = (id, ...titles) => () => (SCREEN_TOURS[id]?.steps || []).filter((s) => titles.includes(s.title)).map((s) => ({ ...s, route: SCREEN_TOURS[id].route, screen: SCREEN_TOURS[id].title }));
+const QUICK = {
+  admin: [
+    pick('inicio', 'Indicadores'),
+    pick('agenda', 'Os horários', 'Novo agendamento: cliente', 'Horário aberto'),
+    pick('caixa', 'Caixas da equipe', 'Fechar o dia'),
+    pick('equipe', 'Acesso'),
+    pick('inicio', 'Link de agendamento', 'Primeiros passos'),
+  ],
+  recepcao: [
+    pick('agenda', 'Os horários', 'Novo agendamento: cliente', 'Horário aberto', 'Valor e desconto', 'Como ela pagou'),
+    pick('clientes', 'Buscar', 'Ficha da cliente'),
+    pick('caixa', 'Meu caixa', 'Fechar meu caixa'),
+  ],
+  profissional: [
+    pick('agenda', 'Agenda', 'Os horários', 'Novo agendamento: cliente', 'Horário aberto'),
+    pick('clientes', 'Ficha da cliente'),
+    pick('comissoes', 'Comissões', 'Extrato'),
+    pick('inicio', 'Metas do mês'),
+  ],
+};
+export function quickSteps(app) {
+  APP = app;
+  const r = roleOf(app);
+  const first = (app.S.me?.name || '').split(' ')[0] || 'tudo bem';
+  const body = QUICK[r].flatMap((f) => f()).filter((s) => { const id = Object.keys(SCREEN_TOURS).find((k) => SCREEN_TOURS[k].route === s.route && SCREEN_TOURS[k].title === s.screen); return (!id || allowedTour(app, SCREEN_TOURS[id])) && (!s.module || app.has(s.module)) && (!s.when || s.when(app)); });
+  return [Q.hello(first), ...body, Q.help, Q.end];
+}
+export const quickSecs = (app) => secsOf(quickSteps(app));
+/** Tour do primeiro acesso. */
+export function quickTour(app) {
+  const steps = quickSteps(app);
+  startTour(steps, { onEnd: () => { try { localStorage.setItem(`jz_tour_${app.S.user?.uid}`, '1'); } catch {} } });
 }

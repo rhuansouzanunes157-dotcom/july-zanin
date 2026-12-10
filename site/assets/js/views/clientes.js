@@ -3,6 +3,7 @@ import { esc, money, today, addDays, fmtDate, norm, phoneFmt, birthdayKey, sortB
 import { icon, empty, avatar } from '../ui.js';
 import { openClient, openClientForm } from '../modals.js';
 import { listOf, tagBadge, tagColor, openListManager } from '../lists.js';
+import { isBlocked, suggestBlock } from '../block.js';
 
 const st = { q: '', filter: 'todas', sort: 'name', limit: 60 };
 
@@ -32,7 +33,8 @@ export default {
       downloadFile(`clientes-${today()}.csv`, toCSV(rows), 'text/csv;charset=utf-8');
     };
   },
-  render(el, app) {
+  render(el, app, ctx = {}) {
+    if (ctx.params?.f && ctx.params.f !== st._pf) { st.filter = ctx.params.f; st._pf = ctx.params.f; }
     const sm = statsMap();
     const t = today();
     const month = t.slice(5, 7);
@@ -45,6 +47,7 @@ export default {
       inativas: (c) => c._s.last && daysBetween(c._s.last, t) > 60 && !c._s.next,
       novas: (c) => c.createdAt && c.createdAt > Date.now() - 30 * 86400000,
       faltosas: (c) => c._s.noShows >= 2,
+      bloqueadas: (c) => isBlocked(c) || suggestBlock(c),
     };
     const tags = listOf('tag');
     for (const tg of tags) filters[`tag:${tg.name}`] = (c) => (c.tags || []).some((x) => norm(x) === norm(tg.name));
@@ -60,13 +63,13 @@ export default {
         <div class="input-icon">${icon('search')}<input id="cl-q" type="search" placeholder="Buscar por nome, telefone ou etiqueta" value="${esc(st.q)}"></div>
         <select id="cl-sort" style="width:auto">${[['name', 'Nome (A-Z)'], ['last', 'Última visita'], ['spent', 'Quem mais gasta'], ['visits', 'Mais visitas'], ['bday', 'Aniversário']].map(([k, v]) => `<option value="${k}" ${st.sort === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
       </div>
-      <div class="chips mb cl-filters">${[['todas', 'Todas'], ['aniversario', `Aniversariantes de ${MONTHS[Number(month) - 1].toLowerCase()}`], ['inativas', 'Sumidas há +60 dias'], ['novas', 'Novas (30 dias)'], ['faltosas', 'Com faltas']].map(([k, v]) => `<button class="chip ${st.filter === k ? 'on' : ''}" data-f="${k}">${v} <span style="opacity:.7">${counts[k]}</span></button>`).join('')}
+      <div class="chips mb cl-filters">${[['todas', 'Todas'], ['aniversario', `Aniversariantes de ${MONTHS[Number(month) - 1].toLowerCase()}`], ['inativas', 'Sumidas há +60 dias'], ['novas', 'Novas (30 dias)'], ['faltosas', 'Com faltas'], ...(counts.bloqueadas || st.filter === 'bloqueadas' ? [['bloqueadas', 'Bloqueadas ou a bloquear']] : [])].map(([k, v]) => `<button class="chip ${st.filter === k ? 'on' : ''}" data-f="${k}">${v} <span style="opacity:.7">${counts[k]}</span></button>`).join('')}
         <span class="chip-sep"></span>${tags.map((tg) => `<button class="chip tag-chip ${st.filter === `tag:${tg.name}` ? 'on' : ''}" data-f="tag:${esc(tg.name)}" style="--c:${tagColor(tg.name)}"><span class="dot"></span>${esc(tg.name)} <span style="opacity:.7">${counts[`tag:${tg.name}`]}</span></button>`).join('')}
         <button class="chip chip-add" id="cl-tags" title="Criar e organizar etiquetas">${icon('edit', 14)} Etiquetas</button></div>
       ${st.filter === 'inativas' && total && app.can('whatsapp') ? `<div class="alert pink mb">${icon('whatsapp')}<div>Quer chamar essas clientes de volta? <a href="#/whatsapp?tab=campanhas&publico=inativas">Enviar campanha no WhatsApp</a></div></div>` : ''}
       ${st.filter === 'aniversario' && total && app.can('whatsapp') ? `<div class="alert pink mb">${icon('cake')}<div>Mande um mimo de aniversário: <a href="#/whatsapp?tab=campanhas&publico=aniversario">criar campanha</a></div></div>` : ''}
       <div class="card">${total ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>Cliente</th><th>WhatsApp</th><th class="num">Visitas</th><th>Última visita</th><th class="num">Total gasto</th></tr></thead><tbody>
-        ${shown.map((c) => `<tr class="click" data-c="${c.id}"><td><div class="row">${avatar(c.name, '#E07A9B', 32)}<div><b>${esc(c.name)}</b>${(c.tags || []).map((t) => ` ${tagBadge(t)}`).join('')}${c.notes ? ` <span title="${esc(c.notes)}" style="color:var(--warn)">${icon('alert', 14)}</span>` : ''}${c._s.next ? `<div class="tiny muted">próximo: ${fmtDate(c._s.next, { short: true })}</div>` : ''}</div></div></td>
+        ${shown.map((c) => `<tr class="click" data-c="${c.id}"><td><div class="row">${avatar(c.name, '#E07A9B', 32)}<div><b>${esc(c.name)}</b>${isBlocked(c) ? ` <span class="badge err">${icon('lock', 11)} bloqueada</span>` : suggestBlock(c) ? ' <span class="badge warn">muitas faltas</span>' : ''}${(c.tags || []).map((t) => ` ${tagBadge(t)}`).join('')}${c.notes ? ` <span title="${esc(c.notes)}" style="color:var(--warn)">${icon('alert', 14)}</span>` : ''}${c._s.next ? `<div class="tiny muted">próximo: ${fmtDate(c._s.next, { short: true })}</div>` : ''}</div></div></td>
           <td class="nowrap">${esc(phoneFmt(c.phone))}</td><td class="num">${c._s.visits}</td><td class="nowrap">${c._s.last ? `${fmtDate(c._s.last)} <span class="tiny muted">(${daysBetween(c._s.last, t)}d)</span>` : '<span class="muted">—</span>'}</td><td class="num">${money(c._s.spent)}</td></tr>`).join('')}
       </tbody></table></div>${total > st.limit ? `<div class="center" style="padding:14px"><button class="btn btn-ghost btn-sm" id="cl-more">Mostrar mais (${total - st.limit})</button></div>` : ''}`
         : empty(S.clients.length ? 'Nenhuma cliente encontrada.' : 'Nenhuma cliente cadastrada ainda. Elas também entram sozinhas quando agendam online.', 'users')}</div>
