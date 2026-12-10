@@ -14,7 +14,7 @@ let fail = 0; const ok = (c, m) => { console.log(c ? '  ok  ' : '  FAIL', m); if
 // limpa
 for (const c of ['appointments', 'messages', 'waCommands', 'settings', 'clients', 'staffPrivate', 'publicSlots']) { const s = await db.collection(c).get(); for (const d of s.docs) await d.ref.delete(); }
 const T = { confirm: 'Olá {nome}, agendado {data} {hora} com {profissional}', reminder24: 'Lembrete amanhã {hora}. 1 confirma 2 cancela', reminder2h: 'Hoje às {hora}', replyConfirmed: 'Confirmado {nome}!', replyCancelled: 'Cancelado {nome}', staffNew: 'Novo: {nome_completo} {hora}', staffCancel: 'Cancelou: {nome_completo}', cancel: 'Salão cancelou {data}' };
-await db.doc('settings/salon').set({ name: 'Salão Teste', wa: { enabled: true, menu: false, confirm: true, reminder24: true, reminder2h: true, reminder2hHours: 2, replies: true, staffNew: true, staffCancel: true, cancel: true, templates: T } });
+await db.doc('settings/salon').set({ name: 'Salão Teste', cancelMinHours: 1, wa: { enabled: true, menu: false, confirm: true, reminder24: true, reminder2h: true, reminder2hHours: 2, replies: true, staffNew: true, staffCancel: true, cancel: true, templates: T } });
 await db.doc('staffPrivate/p1').set({ phone: '5511955554444' });
 
 const sentBefore = (await (await fetch('http://127.0.0.1:8090/_sent', { headers: { apikey: 'k' } })).json()).length;

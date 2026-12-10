@@ -8,7 +8,7 @@ const errors = []; let pass = 0;
 page.on('pageerror', (e) => errors.push('[pageerror] ' + e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push('[console] ' + m.text()); });
 const ok = (name, cond, info) => { console.log(cond ? 'OK  ' : 'FAIL', name, !cond && info !== undefined ? JSON.stringify(info).slice(0, 400) : ''); if (!cond) errors.push('FAIL ' + name); else pass++; };
-const db = (p = page) => p.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v3')));
+const db = (p = page) => p.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v4')));
 const w = (ms = 400) => page.waitForTimeout(ms);
 const closeAll = () => page.evaluate(() => document.querySelectorAll('.modal-wrap').forEach((x) => x.remove()));
 const ev = (fn, ...a) => page.evaluate(fn, ...a);
@@ -59,7 +59,7 @@ await page.click('#pd-new'); await page.waitForSelector('#fe');
 ok('5a. formulário abre como "conta a pagar" com Vencimento', (await page.textContent('.modal h2, .modal .modal-h')).includes('pagar') && (await page.textContent('#fe-dl')) === 'Vencimento');
 await page.fill('#fe [name=description]', 'Salário recepção'); await page.fill('#fe [name=amount]', '1.800,00');
 const due = `${T.slice(0, 8)}28`;
-await page.fill('#fe [name=date]', due); await page.fill('#fe [name=supplier]', 'Carla Recepção');
+await page.fill('#fe [name=date]', due); await page.selectOption('#fe [name=supplier]', { index: 1 });
 await page.click('#fe-rep label:has(input[value="mensal"])'); await w(150);
 ok('5b. explica o que é conta fixa', !(await page.$eval('#fe-rp', (e) => e.hidden)));
 await page.click('#fe-ok'); await w(1800);
@@ -82,7 +82,7 @@ await closeAll();
 // 7. excluir só o mês: não volta a ser lançado
 await page.goto(base + '/index.html#/financeiro?tab=pagar'); await w(600);
 const nextNet = fid('bl_net', monthAdd(1));
-await ev((id) => import('./assets/js/views/financeiro.js').then((m) => m.openEntry(JSON.parse(localStorage.getItem('jz_demo_db_v3')).finance[id] && { id, ...JSON.parse(localStorage.getItem('jz_demo_db_v3')).finance[id] })), nextNet);
+await ev((id) => import('./assets/js/views/financeiro.js').then((m) => m.openEntry(JSON.parse(localStorage.getItem('jz_demo_db_v4')).finance[id] && { id, ...JSON.parse(localStorage.getItem('jz_demo_db_v4')).finance[id] })), nextNet);
 await page.waitForSelector('#fe-del');
 ok('7a. conta fixa mostra aviso e botão da conta fixa', !!(await page.$('#fe-bill')));
 await page.click('#fe-del'); await page.click('[data-ok]'); await w(600);
@@ -142,7 +142,7 @@ ok('11f. agenda prevista desconta o sinal já pago', Math.abs(fc[0].agenda - age
 
 // 12. duas abas abertas não duplicam a geração
 const p2 = await ctx.newPage(); p2.on('pageerror', (e) => errors.push('[pageerror p2] ' + e.message));
-await ev(() => { const d = JSON.parse(localStorage.getItem('jz_demo_db_v3')); Object.keys(d.finance).filter((k) => k.startsWith('bl_') && d.finance[k].status === 'pendente' && d.finance[k].date > new Date().toISOString().slice(0, 7) + '-31').forEach((k) => delete d.finance[k]); localStorage.setItem('jz_demo_db_v3', JSON.stringify(d)); });
+await ev(() => { const d = JSON.parse(localStorage.getItem('jz_demo_db_v4')); Object.keys(d.finance).filter((k) => k.startsWith('bl_') && d.finance[k].status === 'pendente' && d.finance[k].date > new Date().toISOString().slice(0, 7) + '-31').forEach((k) => delete d.finance[k]); localStorage.setItem('jz_demo_db_v4', JSON.stringify(d)); });
 await p2.goto(base + '/index.html'); if (await p2.$('[data-demo="july@demo.com"]')) { await p2.click('[data-demo="july@demo.com"]'); }
 await Promise.all([page.reload(), p2.reload()]);
 await Promise.all([page.waitForSelector('.page'), p2.waitForSelector('.page')]); await w(2500);

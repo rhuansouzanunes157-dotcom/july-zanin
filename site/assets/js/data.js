@@ -48,7 +48,7 @@ const clone = (x) => (x == null ? x : JSON.parse(JSON.stringify(x)));
 // ---------------------------------------------------------------------------
 // LocalStore (modo demonstração)
 // ---------------------------------------------------------------------------
-const LS_KEY = 'jz_demo_db_v3';
+const LS_KEY = 'jz_demo_db_v4';
 class LocalStore {
   constructor() {
     this.watchers = new Set();
@@ -217,6 +217,20 @@ async function makeFirebase() {
       return F.runTransaction(fs, async (tx) => { const d = await tx.get(ref); if (d.exists()) return false; tx.set(ref, fixDel(data)); return true; });
     },
     async batch(ops) {
+      // "create" = só se ainda não existe (travas de horário). Logado: transação, que falha se outro aparelho criou antes.
+      if (auth.currentUser && ops.some((o) => o.op === 'create') && ops.length <= 450) {
+        return F.runTransaction(fs, async (tx) => {
+          const cr = ops.filter((o) => o.op === 'create');
+          const snaps = await Promise.all(cr.map((o) => tx.get(F.doc(fs, o.path, o.id))));
+          if (snaps.some((d) => d.exists())) { const e = new Error('Horário já ocupado'); e.code = 'permission-denied'; throw e; }
+          for (const o of ops) {
+            const ref = F.doc(fs, o.path, o.id);
+            if (o.op === 'delete') tx.delete(ref);
+            else if (o.op === 'update') tx.update(ref, fixDel(o.data));
+            else tx.set(ref, fixDel(o.data), o.merge ? { merge: true } : {});
+          }
+        });
+      }
       // Firestore limita 500 operações por lote
       for (let i = 0; i < ops.length; i += 450) {
         const b = F.writeBatch(fs);

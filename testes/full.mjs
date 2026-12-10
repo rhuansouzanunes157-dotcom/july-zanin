@@ -8,7 +8,7 @@ const errors = []; let pass = 0;
 page.on('pageerror', (e) => errors.push('[pageerror] ' + e.message));
 page.on('console', (m) => { if (m.type() === 'error') errors.push('[console] ' + m.text()); });
 const ok = (name, cond, info) => { console.log(cond ? 'OK  ' : 'FAIL', name, !cond && info !== undefined ? JSON.stringify(info).slice(0, 300) : ''); if (!cond) errors.push('FAIL ' + name); else pass++; };
-const db = () => page.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v3')));
+const db = () => page.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v4')));
 const w = (ms = 400) => page.waitForTimeout(ms);
 const nav = async (v) => { await page.evaluate(() => document.querySelectorAll('.modal-wrap').forEach((x) => x.remove())); await page.goto(`${base}/index.html#/${v}`); await w(600); };
 const toastHas = async (txt) => page.waitForFunction((t) => [...document.querySelectorAll('.toast')].some((x) => x.textContent.includes(t)), txt, { timeout: 4000 }).then(() => true).catch(() => false);
@@ -258,7 +258,7 @@ await step('equipe', async () => {
 await step('servicos', async () => {
   await nav('servicos');
   await page.click('#sv-new'); await page.waitForSelector('#sf');
-  await page.fill('#sf [name=name]', 'Spa dos pés'); await page.fill('#sf [name=category]', 'Unhas'); await page.fill('#sf [name=price]', '95'); await page.fill('#sf [name=duration]', '60');
+  await page.fill('#sf [name=name]', 'Spa dos pés'); await page.evaluate(() => { const el = document.querySelector('#sf [name=category]'); if (el.tagName === 'SELECT') { el.value = [...el.options].find((o) => /Unhas/.test(o.text))?.value || el.options[1].value; el.dispatchEvent(new Event('change', { bubbles: true })); } else el.value = 'Unhas'; }); await page.fill('#sf [name=price]', '95'); await page.fill('#sf [name=duration]', '60');
   await page.fill('#sf [name=description]', 'Esfoliação, hidratação e massagem.'); await page.fill('#sf [name=returnDays]', '30').catch(() => {});
   await page.click('.modal label:has([data-pro="p_ana"])');
   await page.click('#sf-ok'); await w(600);
@@ -273,7 +273,7 @@ await step('servicos', async () => {
 await step('estoque', async () => {
   await nav('estoque');
   await page.click('#pr-new'); await page.waitForSelector('#pf');
-  await page.fill('#pf [name=name]', 'Esmalte teste'); await page.fill('#pf [name=stock]', '10'); await page.fill('#pf [name=minStock]', '2'); await page.fill('#pf [name=price]', '15');
+  await page.fill('#pf [name=name]', 'Esmalte teste'); await page.selectOption('#pf [name=pack]', 'unidade'); await page.selectOption('#pf [name=measure]', 'un'); await page.fill('#pf [name=size]', '1'); await w(150); await page.fill('#pf [name=full]', '10'); await page.fill('#pf [name=minPk]', '2'); await page.fill('#pf [name=price]', '15');
   await page.click('#pf-ok'); await w(500);
   let s = await db(); const p = Object.entries(s.products).find(([, x]) => x.name === 'Esmalte teste');
   ok('estoque: cadastrar produto', !!p && p[1].stock === 10);
@@ -351,8 +351,8 @@ await step('logins', async () => {
   ok('manual: busca sem resultado avisa', /Nada encontrado/.test(await page.textContent('.man-main')));
   await page.fill('#man-q', ''); await w(500);
   await page.click('#man-tour'); await page.waitForSelector('.tour-pop');
-  let n = 0; while (await page.$('.tour') && n < 15) { await page.click('[data-t="next"]'); await w(450); n++; }
-  ok('tour guiado vai do começo ao fim', n >= 8 && !(await page.$('.tour')), n);
+  let n = 0; while (await page.$('.tour') && n < 40) { await page.waitForFunction(() => !document.querySelector('.tour-pop.busy'), null, { timeout: 8000 }).catch(() => {}); const sel = (await page.$('[data-t="screen"]')) ? '[data-t="screen"]' : '[data-t="next"]'; await page.click(sel, { timeout: 3000 }).catch(() => {}); await w(400); n++; }
+  ok('tour guiado vai do começo ao fim (pulando por capítulo)', n >= 12 && !(await page.$('.tour')), n);
   ok('tour: ao concluir não oferece de novo no Início', await page.evaluate(() => Object.keys(localStorage).some((k) => k.startsWith('jz_tour_'))));
   await page.click('#logout'); await page.click('[data-ok]'); await page.waitForSelector('#login-form', { timeout: 6000 }); ok('sair', true);
   await page.click('[data-demo="recepcao@demo.com"]'); await page.waitForSelector('.nav'); await w(500);

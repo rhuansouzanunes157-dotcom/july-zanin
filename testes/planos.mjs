@@ -40,7 +40,7 @@ ok('comparativo dos 3 planos', (await page.$$('.plan-card')).length === 3);
 // Individual
 await setPlan('individual');
 const L = await locked();
-ok('Individual: bloqueia comissões, estoque, pacotes, espera e relatórios', ['comissoes', 'estoque', 'pacotes', 'espera', 'relatorios'].every((x) => L.includes(x)), L);
+ok('Individual: bloqueia comissões, estoque, pacotes e espera (relatórios só o resumo)', ['comissoes', 'estoque', 'pacotes', 'espera'].every((x) => L.includes(x)) && !L.includes('relatorios'), L);
 ok('Individual: agenda, clientes, financeiro e WhatsApp continuam', !['agenda', 'clientes', 'financeiro', 'whatsapp'].some((x) => L.includes(x)));
 await go('comissoes');
 ok('Individual: tela bloqueada mostra convite do plano certo', /Disponível no plano Expansão/.test(await page.textContent('.upsell')));
@@ -51,7 +51,7 @@ ok('Individual: sem contas fixas', !(await page.$('#pd-bills')));
 await page.click('#pd-new'); await page.waitForSelector('#fe');
 ok('Individual: nova conta sem "repetir/parcelar"', !(await page.$('#fe-rep')));
 await page.fill('#fe [name=description]', 'Teste individual'); await page.fill('#fe [name=amount]', '10'); await page.click('#fe-ok'); await w(500);
-ok('Individual: conta a pagar simples continua funcionando', await page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('jz_demo_db_v3')).finance).some((f) => f.description === 'Teste individual')));
+ok('Individual: conta a pagar simples continua funcionando', await page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('jz_demo_db_v4')).finance).some((f) => f.description === 'Teste individual')));
 await go('whatsapp');
 const wt = await tabs();
 ok('Individual: WhatsApp com menu automático, sem campanhas', wt.includes('atendimento') && !wt.includes('campanhas'), wt);
@@ -73,9 +73,12 @@ await pub.close();
 
 // Expansão
 await setPlan('expansao');
-ok('Expansão: libera comissões, estoque, pacotes, espera e relatórios', (await locked()).length === 0, await locked());
+const lk = await locked(); console.log('locked', JSON.stringify(lk));
+ok('Expansão: libera comissões, estoque, espera e relatórios (pacotes só no Plus)', lk.length === 1 && /pacote/i.test(lk.join()), lk);
+await go('relatorios');
+ok('Expansão: relatórios só com o resumo (sem abas nem exportação)', !(await page.$('#view [data-rt]')) && !(await page.$('#r-xlsx')) && !!(await page.$('#view .kpis')));
 await go('whatsapp');
-ok('Expansão: campanhas liberadas', (await tabs()).includes('campanhas'));
+ok('Expansão: campanhas só no Plus', !(await tabs()).includes('campanhas'));
 await go('config'); await page.click('[data-tab="sinal"]'); await w(300);
 ok('Expansão: sinal Pix manual, sem Mercado Pago', !(await page.$('option[value="mercadopago"]')) && !!(await page.$('option[value="manual"]')));
 await go('equipe'); await page.click('#eq-new'); await w(400);
@@ -85,6 +88,8 @@ ok('Expansão: com 4 profissionais, ainda pode cadastrar a 5ª', !!(await page.$
 await setPlan('plus');
 await go('config'); await page.click('[data-tab="sinal"]'); await w(300);
 ok('Plus: Mercado Pago disponível', !!(await page.$('option[value="mercadopago"]')));
+await go('relatorios');
+ok('Plus: relatórios completos com abas e Excel', !!(await page.$('#view [data-rt]')) && !!(await page.$('#r-xlsx')));
 
 console.log(`\n${pass} ok, ${errors.filter((x) => x.startsWith('FAIL')).length} falha(s)`);
 console.log(errors.join('\n') || 'NO ERRORS');

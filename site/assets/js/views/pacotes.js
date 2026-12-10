@@ -27,7 +27,7 @@ export default {
     const list = sortBy(all.filter(f[st.filter]), '-createdAt');
     el.innerHTML = `
       <div class="chips mb">${[['ativos', 'Em andamento'], ['agendar', 'Com sessões para agendar'], ['receber', 'A receber'], ['vencidos', 'Vencidos'], ['finalizados', 'Finalizados'], ['cancelados', 'Cancelados']].map(([k, v]) => `<button class="chip ${st.filter === k ? 'on' : ''}" data-f="${k}">${v} <span style="opacity:.7">${all.filter(f[k]).length}</span></button>`).join('')}</div>
-      ${list.length ? `<div class="list-cards">${list.map((p) => `<div class="card pro-card">
+      ${list.length ? `<div class="list-cards pro-list">${list.map((p) => `<div class="card pro-card">
         <div class="top-row">${avatar(p.clientName, '#E07A9B', 42)}<div class="grow"><b>${esc(p.clientName)}</b><div class="small muted">${esc(p.serviceName)}</div></div>${p.status === 'cancelado' ? '<span class="badge err">cancelado</span>' : p.paidStatus === 'pendente' ? '<span class="badge warn">a receber</span>' : '<span class="badge ok">pago</span>'}</div>
         <div class="hbar-track" style="height:12px"><div class="hbar-fill" style="width:${(p._u.done / p.sessions) * 100}%"></div></div>
         <div class="stat-row"><div><b>${p._u.done}/${p.sessions}</b><span>realizadas</span></div><div><b>${p._u.scheduled}</b><span>agendadas</span></div><div><b>${p._r}</b><span>a agendar</span></div></div>

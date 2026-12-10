@@ -22,15 +22,17 @@ export const MODULES = {
   equipe: { label: 'Equipe com acessos e permissões', group: 'Gestão' },
   comissoes: { label: 'Comissões, vales e fechamento', group: 'Gestão' },
   estoque: { label: 'Estoque e venda de produtos', group: 'Gestão' },
-  relatorios: { label: 'Relatórios completos', group: 'Gestão' },
+  relatorios: { label: 'Relatórios completos e exportação', group: 'Gestão' },
+  vitrine: { label: 'Vitrine de produtos na página de agendamento', group: 'Atendimento' },
 };
 
 const BASE = ['agenda', 'online', 'clientes', 'ficha', 'whatsapp', 'waMenu', 'financeiro'];
-const EXP = [...BASE, 'espera', 'pacotes', 'campanhas', 'satisfacao', 'contas', 'pix', 'equipe', 'comissoes', 'estoque', 'relatorios'];
+const EXP = [...BASE, 'espera', 'pix', 'equipe', 'comissoes', 'estoque'];
+const PLUS = [...EXP, 'pacotes', 'campanhas', 'satisfacao', 'contas', 'relatorios', 'vitrine', 'mercadopago', 'ia'];
 export const PLANS = {
   individual: { label: 'Individual', desc: 'Para a profissional que atende sozinha.', maxPros: 1, modules: BASE },
   expansao: { label: 'Expansão', desc: 'Para o salão com equipe crescendo.', maxPros: 5, modules: EXP },
-  plus: { label: 'Plus', desc: 'Tudo liberado, sem limite de equipe.', maxPros: 999, modules: [...EXP, 'mercadopago', 'ia'] },
+  plus: { label: 'Plus', desc: 'Tudo liberado, sem limite de equipe.', maxPros: 999, modules: PLUS },
 };
 export const PLAN_ORDER = ['individual', 'expansao', 'plus'];
 

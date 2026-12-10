@@ -253,3 +253,57 @@ body.has-bar { padding-bottom: 92px; }
 .seg button.on { background: var(--primary-100); color: var(--primary-600); }
 .seg button[data-v="sim"].on { background: var(--err-bg); color: var(--err); }
 .an-detail { grid-column: 1 / -1; }
+/* vários serviços */
+.chain { margin-top: 14px; padding: 12px 14px; border-radius: 16px; background: var(--primary-50, #fff5f8); border: 1px solid var(--line); display: grid; gap: 6px; font-size: 14px; }
+.chain > div { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.chain b { font-variant-numeric: tabular-nums; color: var(--primary-600); min-width: 96px; }
+.chain small { color: var(--muted); }
+.pros-sm { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); margin-bottom: 12px; }
+.pros-sm .pro { padding: 14px 8px; }
+.any-all { cursor: pointer; }
+.any-all.sel, .opt.sel { border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 25%, transparent); }
+.any-all span { display: block; font-size: 13px; color: var(--muted); }
+.per-svc { display: grid; gap: 10px; }
+.ps-row { border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px; background: var(--surface); }
+.ps-h { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.ps-h small { color: var(--muted); }
+.ps-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ps-chips .chip.on { background: var(--primary); color: #fff; border-color: var(--primary); }
+.ps-chips .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); display: inline-block; }
+.side-row .icon-btn.sm { margin-left: 4px; }
+.known { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 16px; background: linear-gradient(135deg, var(--primary-100, #fde7ef), var(--surface)); color: var(--primary-600); }
+.known b { display: block; color: var(--ink); }
+.known span { font-size: 13px; color: var(--ink-2); }
+.intake-box { border: 1px solid var(--line); border-radius: 18px; padding: 14px; display: grid; gap: 12px; background: var(--surface); }
+.ib-h { display: flex; gap: 10px; color: var(--primary-600); }
+.ib-h b { display: block; color: var(--ink); }
+.ib-h span { font-size: 13px; color: var(--ink-2); }
+.pay-steps { display: grid; gap: 8px; text-align: left; }
+.pay-steps div { display: flex; gap: 10px; align-items: center; font-size: 14px; }
+.pay-steps b { width: 24px; height: 24px; border-radius: 50%; background: var(--primary-100, #fde7ef); color: var(--primary-600); display: grid; place-items: center; font-size: 12px; flex: none; }
+.spinner.sm { width: 18px; height: 18px; border-width: 2px; }
+.bk-bar.pulse { animation: barPulse .5s ease; }
+@keyframes barPulse { 50% { transform: translateY(-4px); } }
+/* microinterações */
+.svc { overflow: hidden; }
+.svc .add { transition: transform .2s cubic-bezier(.2, 1.4, .4, 1), background .15s, border-color .15s, color .15s; }
+.svc.sel .add { transform: scale(1.12) rotate(90deg); }
+.svc.pop .add { animation: addPop .35s cubic-bezier(.2, 1.4, .4, 1); }
+@keyframes addPop { 50% { transform: scale(1.35); } }
+.times button { position: relative; overflow: hidden; }
+.hero-bg i { animation: drift 14s ease-in-out infinite alternate; }
+.hero-bg i:nth-child(2) { animation-duration: 17s; animation-delay: -4s; }
+.hero-bg i:nth-child(3) { animation-duration: 20s; animation-delay: -8s; }
+@keyframes drift { to { transform: translate(24px, 18px) scale(1.08); } }
+.hero-in > * { animation: fxItem .55s cubic-bezier(.2, .8, .2, 1) both; }
+.hero-in > *:nth-child(2) { animation-delay: .08s; } .hero-in > *:nth-child(3) { animation-delay: .16s; } .hero-in > *:nth-child(4) { animation-delay: .24s; } .hero-in > *:nth-child(5) { animation-delay: .32s; }
+.bk-bar { transition: transform .35s cubic-bezier(.2, .9, .3, 1.2), opacity .25s; }
+.done h2 { animation: fxItem .5s .5s both; }
+@media (prefers-reduced-motion: reduce) { .hero-bg i, .hero-in > *, .svc.pop .add, .done h2 { animation: none !important; } }
+.svc .meta { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.svc .meta > span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.svc.sel .add { transform: scale(1.1); }
+.svc { border-bottom-color: transparent !important; }
+.svc::after { content: ''; position: absolute; left: 16px; right: 16px; bottom: 0; height: 1px; background: var(--line); }
+.svc-sec .svc:last-child::after, .svc.sel::after, .svc:hover::after { display: none; }
+.svc .grow { min-width: 0; }

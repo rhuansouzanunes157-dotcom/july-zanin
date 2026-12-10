@@ -1,3 +1,4 @@
+import { listOf } from '../lists.js';
 import { S } from '../app.js';
 import { esc, sortBy, today, addDays, fmtDateTime, phoneFmt, phoneKey, renderTemplate, apptVars, firstName, birthdayKey, daysBetween, norm, MONTHS } from '../util.js';
 import { icon, empty, modal, toast, busy, confirmDialog } from '../ui.js';
@@ -8,7 +9,7 @@ import { menuStep, MENU_TEMPLATES } from '../wa-menu.js';
 
 const st = { tab: 'conexao', tpl: 'confirm', hist: 'todas', sim: null };
 const KIND = { confirm: 'Confirmação', reminder24: 'Lembrete véspera', reminder2h: 'Lembrete no dia', cancel: 'Cancelamento', replyConfirmed: 'Resposta: confirmou', replyCancelled: 'Resposta: cancelou', afterVisit: 'Pós-atendimento', birthday: 'Aniversário', surveyThanks: 'Pesquisa', surveyThanksHigh: 'Pesquisa', survey: 'Resposta da pesquisa', returnReminder: 'Retorno', waitlistSlot: 'Lista de espera', depositRequest: 'Pedido de sinal', depositExpired: 'Sinal expirado', staffNew: 'Aviso à equipe', staffCancel: 'Aviso à equipe', manual: 'Manual', campanha: 'Campanha', menu: 'Menu automático', menuAlert: 'Aviso: cliente quer atendimento', humano: 'Conversa com a equipe' };
-const VARS = ['nome', 'nome_completo', 'servico', 'profissional', 'data', 'dia_semana', 'hora', 'valor', 'salao', 'endereco', 'link', 'nota', 'link_avaliacao', 'dias', 'valor_sinal', 'prazo', 'pix'];
+const VARS = ['nome', 'nome_completo', 'servico', 'profissional', 'data', 'dia_semana', 'hora', 'valor', 'salao', 'endereco', 'link', 'nota', 'link_avaliacao', 'dias', 'valor_sinal', 'prazo', 'pix', 'link_horario'];
 
 function stateOf() {
   const w = S.waStatus;
@@ -192,7 +193,7 @@ function bindAtend(el, app) {
 
 // ---------------------------------------------------------------------------
 function sampleVars(app) {
-  return apptVars({ clientName: 'Mariana Alves', serviceName: 'Escova modeladora', professionalName: app.activePros()[0]?.name || 'July', date: addDays(today(), 1), start: '14:30', price: 70 }, { ...S.salon, bookingUrl: app.bookingUrl() }, { nota: 5, link_avaliacao: S.salon.googleReviewUrl || 'https://g.page/r/seu-salao/review', dias: 32, valor_sinal: 'R$ 21,00', prazo: 30, pix: '00020126360014br.gov.bcb.pix0114+5511999998888…' });
+  return apptVars({ clientName: 'Mariana Alves', serviceName: 'Escova modeladora', professionalName: app.activePros()[0]?.name || 'July', date: addDays(today(), 1), start: '14:30', price: 70 }, { ...S.salon, bookingUrl: app.bookingUrl() }, { nota: 5, link_avaliacao: S.salon.googleReviewUrl || 'https://g.page/r/seu-salao/review', dias: 32, valor_sinal: 'R$ 21,00', prazo: 30, pix: '00020126360014br.gov.bcb.pix0114+5511999998888…', link_horario: `${app.bookingUrl()}#h=5548999990000.aB3dE5fG7hJ9kL1m` });
 }
 const TPL_MOD = { afterVisit: 'satisfacao', surveyThanks: 'satisfacao', surveyThanksHigh: 'satisfacao', birthday: 'campanhas', returnReminder: 'campanhas', waitlistSlot: 'espera', depositRequest: 'pix', depositExpired: 'pix', menuWelcome: 'waMenu', menuBook: 'waMenu', menuHuman: 'waMenu', menuHumanClosed: 'waMenu', menuUnknown: 'waMenu', menuAlertSalon: 'waMenu' };
 const tplAllowed = (k) => !TPL_MOD[k] || S.plan.has(TPL_MOD[k]);
@@ -226,22 +227,26 @@ function bindMsgs(el, app) {
 const AUD = {
   inativas: { label: 'Sumidas há mais de 60 dias', fn: (c, s) => s.last && daysBetween(s.last, today()) > 60 && !s.next },
   aniversario: { label: `Aniversariantes de ${MONTHS[new Date().getMonth()].toLowerCase()}`, fn: (c) => birthdayKey(c.birthday).startsWith(today().slice(5, 7)) },
-  vip: { label: 'Clientes VIP', fn: (c, s) => (c.tags || []).some((t) => norm(t) === 'vip') || s.spent >= 1500 },
   todas: { label: 'Todas as clientes', fn: () => true },
 };
+function audiences() {
+  const out = { ...AUD };
+  for (const t of listOf('tag')) out[`tag:${t.name}`] = { label: `Etiqueta: ${t.name}`, fn: (c) => (c.tags || []).some((x) => norm(x) === norm(t.name)) };
+  return out;
+}
 const DEFAULT_CAMPAIGN = 'Oi, {nome}! Sentimos sua falta aqui no {salao} 💕\nQue tal agendar um horário para se cuidar? É rapidinho pelo link: {link}';
 function audience(key) {
   const stats = new Map();
   for (const a of S.appts) { if (!a.clientId) continue; const s = stats.get(a.clientId) || { last: '', next: '', spent: 0 }; if (a.status === 'concluido') { if (a.date > s.last) s.last = a.date; s.spent += Number(a.checkout?.total ?? a.price) || 0; } if (['agendado', 'confirmado'].includes(a.status) && a.date >= today()) s.next = a.date; stats.set(a.clientId, s); }
-  return S.clients.filter((c) => c.phone && !c.waOptOut && AUD[key].fn(c, stats.get(c.id) || { last: '', next: '', spent: 0 }));
+  return S.clients.filter((c) => c.phone && !c.waOptOut && (audiences()[key] || AUD.todas).fn(c, stats.get(c.id) || { last: '', next: '', spent: 0 }));
 }
 function campanhas(app, params) {
-  if (params.publico && AUD[params.publico] && st._aud !== params.publico) { st.aud = params.publico; st._aud = params.publico; }
+  if (params.publico && audiences()[params.publico] && st._aud !== params.publico) { st.aud = params.publico; st._aud = params.publico; }
   st.aud ||= 'inativas';
   const list = audience(st.aud);
   return `<div class="dash-grid">
     <div class="card card-pad stack">
-      <label class="field"><span>Para quem</span><select id="cp-a">${Object.entries(AUD).map(([k, v]) => `<option value="${k}" ${k === st.aud ? 'selected' : ''}>${v.label}</option>`).join('')}</select></label>
+      <label class="field"><span>Para quem</span><select id="cp-a">${Object.entries(audiences()).map(([k, v]) => `<option value="${k}" ${k === st.aud ? 'selected' : ''}>${v.label}</option>`).join('')}</select></label>
       <p class="small"><b>${list.length}</b> cliente(s) com WhatsApp ${list.length ? `<span class="muted">— ${list.slice(0, 5).map((c) => esc(firstName(c.name))).join(', ')}${list.length > 5 ? '…' : ''}</span>` : ''}</p>
       <label class="field"><span>Mensagem</span><textarea id="cp-t" rows="6">${esc(st.campText || DEFAULT_CAMPAIGN)}</textarea></label>
       <div class="tpl-vars">${['nome', 'salao', 'link'].map((v) => `<code data-cvar="${v}">{${v}}</code>`).join('')}</div>

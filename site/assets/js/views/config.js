@@ -1,5 +1,6 @@
+import { LIST_KINDS, listOf, tagBadge, openListManager } from '../lists.js';
 import { S } from '../app.js';
-import { esc, today, fmtDate, phoneFmt, phoneKey, maskPhoneInput, downloadFile, sortBy } from '../util.js';
+import { esc, today, fmtDate, phoneFmt, phoneKey, maskPhoneInput, downloadFile, sortBy, parseMoney } from '../util.js';
 import { icon, toast, busy, confirmDialog, formData, modal, copyText } from '../ui.js';
 import { friendlyError } from '../data.js';
 import { pixPayload, normalizePixKey } from '../pix.js';
@@ -14,7 +15,7 @@ export default {
   id: 'config', title: 'Configurações', icon: 'settings',
   render(el, app) {
     const admin = app.can('settings');
-    const tabs = [...(admin ? [['salao', 'Salão'], ['online', 'Agendamento online'], ...(app.has('pix') ? [['sinal', 'Sinal via Pix']] : []), ['ficha', 'Ficha de anamnese'], ['feriados', 'Feriados e fechamentos'], ['backup', 'Backup']] : []), ['conta', 'Minha conta'], ...(admin ? [['plano', `${icon('crown', 15)} Plano`]] : [])];
+    const tabs = [...(admin ? [['salao', 'Salão'], ['online', 'Agendamento online'], ...(app.has('pix') ? [['sinal', 'Sinal via Pix']] : []), ['pagamentos', 'Pagamentos e taxas'], ['listas', 'Listas e etiquetas'], ['ficha', 'Ficha de anamnese'], ['feriados', 'Feriados e fechamentos'], ['backup', 'Backup']] : []), ['conta', 'Minha conta'], ...(admin ? [['plano', `${icon('crown', 15)} Plano`]] : [])];
     if (!tabs.find(([k]) => k === st.tab)) st.tab = tabs[0][0];
     const s = S.salon;
     let body = '';
@@ -61,7 +62,7 @@ export default {
           <label class="check small" title="Pede detalhe quando a resposta é sim"><input type="checkbox" data-f="detail" ${q.detail ? 'checked' : ''}> detalhe</label>
           <button class="icon-btn sm" data-up="${i}" title="Subir" ${i === 0 ? 'disabled' : ''}>${icon('chevL', 15)}</button>
           <button class="icon-btn sm" data-del="${i}" title="Remover">${icon('trash', 15)}</button></div>`).join('')}</div>
-        <div class="row"><button class="btn btn-ghost btn-sm" id="q-add">${icon('plus', 15)} Nova pergunta</button><span class="grow"></span><button class="btn btn-ghost btn-sm" id="q-reset">Restaurar padrão</button><button class="btn btn-primary" id="q-save">Salvar perguntas</button></div>
+        <div class="row wrap" style="gap:8px"><button class="btn btn-ghost btn-sm" id="q-add">${icon('plus', 15)} Nova pergunta</button><span class="grow"></span><button class="btn btn-ghost btn-sm" id="q-reset">Restaurar padrão</button><button class="btn btn-primary" id="q-save">Salvar perguntas</button></div>
         <div class="alert pink">${icon('link')}<div class="grow small ellipsis">${esc(app.bookingUrl().split('#')[0])}#ficha</div><button type="button" class="btn btn-soft btn-sm" id="cp-ficha">${icon('copy', 15)} Copiar link</button></div>
       </div>`;
     }
@@ -95,6 +96,15 @@ export default {
       ${s.lastBackupAt ? `<p class="small muted">Último backup: ${new Date(s.lastBackupAt).toLocaleString('pt-BR')}</p>` : ''}
     </div>`;
     else if (st.tab === 'plano') body = planoTab();
+    else if (st.tab === 'pagamentos') { const fe = S.salon.payFees || {}; body = `<form id="cfg-pay" class="card card-pad stack" style="max-width:720px">
+      <p class="small muted">A taxa da maquininha é descontada para mostrar quanto realmente entra. Ela vira uma despesa "Taxas de cartão" no financeiro, então o lucro fica certo.</p>
+      <div class="grid3">${[['pix', 'Pix'], ['debito', 'Débito'], ['credito', 'Crédito à vista'], ['creditoParc', 'Crédito parcelado'], ['dinheiro', 'Dinheiro'], ['outro', 'Outro']].map(([k, v]) => `<label class="field"><span>${v} (%)</span><input name="${k}" inputmode="decimal" value="${String(fe[k] ?? 0).replace('.', ',')}"></label>`).join('')}</div>
+      <div class="field"><span>Comissão calculada sobre</span><div class="seg"><label><input type="radio" name="commissionBase" value="bruto" ${S.salon.commissionBase !== 'liquido' ? 'checked' : ''}><span>Valor cobrado (bruto)</span></label><label><input type="radio" name="commissionBase" value="liquido" ${S.salon.commissionBase === 'liquido' ? 'checked' : ''}><span>Valor líquido (sem a taxa)</span></label></div></div>
+      <label class="switch"><input type="checkbox" name="discountNeedsAdmin" ${S.salon.discountNeedsAdmin ? 'checked' : ''}> Só a administradora (ou quem vê o financeiro) pode dar desconto e cortesia</label>
+      <div><button class="btn btn-primary" type="submit">Salvar</button></div></form>`; }
+    else if (st.tab === 'listas') body = `<div class="lists" style="max-width:860px"><p class="small muted mb">Estas listas viram as opções dos formulários: em vez de digitar, a equipe escolhe. Assim os filtros e relatórios ficam certinhos.</p>
+      <div class="list-cards">${Object.entries(LIST_KINDS).map(([k, v]) => { const items = listOf(k); return `<button class="card card-pad list-card" data-lk="${k}"><b>${v.label}</b><span class="small muted">${items.length} ${items.length === 1 ? 'item' : 'itens'}</span><div class="lc-prev">${items.slice(0, 6).map((x) => k === 'tag' ? tagBadge(x.name) : `<span class="badge">${esc(x.name)}</span>`).join('')}${items.length > 6 ? `<span class="tiny muted">+${items.length - 6}</span>` : ''}</div></button>`; }).join('')}</div>
+      <p class="tiny muted mt">Formas de pagamento: Pix, Dinheiro, Débito, Crédito e Outro (fixas, para o caixa e a conferência baterem).</p></div>`;
     else body = `<form id="pw" class="card card-pad stack" style="max-width:460px">
       <p><b>${esc(S.me?.name)}</b><br><span class="small muted">${esc(S.user?.email || '')}</span></p>
       <label class="field"><span>Senha atual</span><input type="password" name="old" autocomplete="current-password"></label>
@@ -104,6 +114,13 @@ export default {
     el.innerHTML = `<div class="tabs">${tabs.map(([k, v]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${v}</button>`).join('')}</div>${body}`;
     el.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { st.tab = b.dataset.tab; app.refresh(); });
     bindPlano(el);
+    const fp = el.querySelector('#cfg-pay');
+    if (fp) fp.onsubmit = (e) => { e.preventDefault(); busy(fp.querySelector('[type=submit]'), async () => {
+      const d = formData(fp); const payFees = {};
+      for (const k of ['pix', 'debito', 'credito', 'creditoParc', 'dinheiro', 'outro']) payFees[k] = Math.min(30, Math.max(0, parseMoney(d[k])));
+      try { await S.db.set('settings', 'salon', { payFees, commissionBase: d.commissionBase, discountNeedsAdmin: !!d.discountNeedsAdmin }, { merge: true }); toast('Pagamentos salvos.'); } catch (err) { toast(friendlyError(err), 'err'); }
+    }); };
+    el.querySelectorAll('[data-lk]').forEach((b) => b.onclick = () => openListManager(b.dataset.lk));
     const f = el.querySelector('#cfg');
     if (f) {
       if (f.phone) maskPhoneInput(f.phone);

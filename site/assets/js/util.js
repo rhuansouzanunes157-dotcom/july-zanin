@@ -64,10 +64,41 @@ export function phoneFmt(s) {
   if (d.length === 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
   return s || '';
 }
+const DDDS = new Set('11 12 13 14 15 16 17 18 19 21 22 24 27 28 31 32 33 34 35 37 38 41 42 43 44 45 46 47 48 49 51 53 54 55 61 62 63 64 65 66 67 68 69 71 73 74 75 77 79 81 82 83 84 85 86 87 88 89 91 92 93 94 95 96 97 98 99'.split(' '));
+/** Celular/fixo do Brasil: DDD existente; com 9 dígitos começa com 9; com 8 dígitos começa de 2 a 9. Sem números repetidos (99999-9999). */
 export function phoneValid(s) {
   const k = phoneKey(s);
-  return /^55\d{10,11}$/.test(k);
+  if (!/^55\d{10,11}$/.test(k)) return false;
+  const ddd = k.slice(2, 4), n = k.slice(4);
+  if (!DDDS.has(ddd)) return false;
+  if (n.length === 9 && n[0] !== '9') return false;
+  if (n.length === 8 && !/[2-9]/.test(n[0])) return false;
+  if (/^(\d)\1+$/.test(n) || /^9?(\d)\1{7}$/.test(n)) return false;
+  return true;
 }
+/** Nome e sobrenome de verdade: 2+ palavras, só letras, sem sequência de teclado. Devolve mensagem de erro ou ''. */
+export function nameProblem(raw) {
+  const name = String(raw || '').trim().replace(/\s+/g, ' ');
+  if (name.length < 5) return 'Digite seu nome e sobrenome.';
+  if (name.length > 60) return 'Nome muito longo.';
+  if (!/^[A-Za-zÀ-ÖØ-öø-ÿ' .-]+$/.test(name)) return 'Use só letras no nome.';
+  const words = name.split(' ').filter((w) => w.replace(/[.'-]/g, '').length);
+  if (words.length < 2) return 'Digite também o sobrenome.';
+  if (new Set(words.map((w) => norm(w))).size === 1) return 'Confira seu nome e sobrenome.';
+  const small = new Set(['da', 'de', 'do', 'das', 'dos', 'e', 'di', 'du']);
+  for (const w0 of words) {
+    const w = norm(w0).replace(/[^a-z]/g, '');
+    if (small.has(w)) continue;
+    if (w.length < 2 || w.length > 20) return 'Confira seu nome e sobrenome.';
+    if (!/[aeiouy]/.test(w)) return 'Confira seu nome e sobrenome.';
+    if (/(.)\1\1/.test(w)) return 'Confira seu nome e sobrenome.';
+    if (/[^aeiouyh]{4}/.test(w)) return 'Confira seu nome e sobrenome.';
+    if (/(..+)\1\1/.test(w)) return 'Confira seu nome e sobrenome.';
+  }
+  if (/^(teste?|test|asdf|qwer|aaa|xxx|fulan[oa])\b/i.test(norm(name))) return 'Digite seu nome de verdade.';
+  return '';
+}
+export const nameClean = (raw) => String(raw || '').trim().replace(/\s+/g, ' ').toLowerCase().replace(/(^|[\s'-])([a-zà-ÿ])/g, (m, a, b) => a + b.toUpperCase()).replace(/ (Da|De|Do|Das|Dos|E) /g, (m) => m.toLowerCase());
 export function maskPhoneInput(el) {
   el.addEventListener('input', () => {
     let d = phoneDigits(el.value).slice(0, 11);
@@ -204,17 +235,25 @@ export const PRO_COLORS = ['#E07A9B', '#9B7AE0', '#5FA8D3', '#4DB6AC', '#F0A35E'
 
 // ---------- imagens (fotos antes/depois) ----------
 // Reduz a foto no próprio aparelho antes de salvar (cabe no Firestore e carrega rápido).
-export async function compressImage(file, { max = 1280, quality = 0.72, maxBytes = 650000 } = {}) {
-  const src = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
-  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Arquivo de imagem inválido')); i.src = src; });
-  const scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
-  const w = Math.max(1, Math.round(img.naturalWidth * scale)), h = Math.max(1, Math.round(img.naturalHeight * scale));
+// Gira a foto conforme o EXIF (foto deitada do celular) e converte HEIC quando o navegador sabe abrir.
+export const isHeic = (file) => /hei[cf]$/i.test(file?.type || '') || /\.hei[cf]$/i.test(file?.name || '');
+export async function compressImage(file, { max = 1600, quality = 0.78, maxBytes = 220000 } = {}) {
+  let img = null;
+  if (window.createImageBitmap) { try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { img = null; } }
+  if (!img) {
+    const src = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
+    img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error(isHeic(file) ? 'Esta foto está em HEIC e este navegador não abre esse formato. No iPhone, escolha pela galeria (o iPhone converte sozinho) ou ajuste Ajustes > Câmera > Formatos > Mais compatível.' : 'Arquivo de imagem inválido')); i.src = src; });
+  }
+  const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height;
+  const scale = Math.min(1, max / Math.max(nw, nh));
+  const w = Math.max(1, Math.round(nw * scale)), h = Math.max(1, Math.round(nh * scale));
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
   const ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(img, 0, 0, w, h);
   const enc = (q) => { const d = cv.toDataURL('image/webp', q); return d.startsWith('data:image/webp') ? d : cv.toDataURL('image/jpeg', q); };
   let q = quality, out = enc(q);
   while (out.length * 0.75 > maxBytes && q > 0.3) { q -= 0.1; out = enc(q); }
-  return { data: out, w, h };
+  img.close?.();
+  return { data: out, w, h, bytes: Math.round(out.length * 0.75) };
 }
 
 // ---------- app instalável (PWA) ----------

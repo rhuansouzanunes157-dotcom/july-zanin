@@ -2,7 +2,7 @@
 import { S } from '../app.js';
 import { esc, norm } from '../util.js';
 import { icon, copyText } from '../ui.js';
-import { panelTour } from '../tour.js';
+import { panelTour, screenTour, tourChapters, tourProgress, fullTourSecs, fmtMin } from '../tour.js';
 
 const st = { q: '', open: null };
 
@@ -79,6 +79,24 @@ const CH = [
       ['Lançamentos automáticos', 'Atendimentos, sinais, pacotes e comissões entram sozinhos. Eles têm um cadeado: o valor só muda pela origem, para o caixa nunca ficar diferente da agenda.'],
       ['Conferência', 'A aba <b>Conferência</b> confere sozinha se tudo bate: atendimento sem pagamento, sinal sem decisão, valores divergentes, estoque negativo. Resolva cada item com um toque.'],
     ] },
+  { id: 'caixa', icon: 'cash', title: 'Caixa do dia', module: 'financeiro', go: '#/caixa', perm: ['checkout', 'finance'],
+    what: 'Cada pessoa que recebe tem o próprio caixa. No fim do dia ela fecha o dela, a administradora confere e só então fecha o dia.',
+    steps: [
+      ['Abrir o caixa', 'Em <b>Caixa do dia</b>, toque em <b>Abrir meu caixa</b> e informe o troco que está na gaveta. Se esquecer, ele abre sozinho com troco R$ 0,00 no primeiro recebimento.'],
+      ['Durante o dia', '<b>+ Suprimento</b> quando colocar dinheiro na gaveta, <b>− Sangria</b> quando tirar (sempre com o motivo) e <b>Entregar dinheiro</b> quando passar o dinheiro para a dona.'],
+      ['Fechar o meu caixa', 'Conte a gaveta e informe quanto tem em cada forma de pagamento. O sistema mostra o esperado e a diferença. Se der diferença, escreva uma observação.'],
+      ['Conferir (administradora)', 'Em <b>Caixas da equipe</b>, toque em <b>Conferir</b>: aparecem cada lançamento, as sangrias e a contagem. Confirme, ou devolva para a pessoa corrigir.'],
+      ['Fechar o dia', 'Depois de todos conferidos, toque em <b>Fechar o dia</b>. Dia fechado trava os lançamentos daquela data. Só a administradora reabre, e o motivo fica registrado.'],
+      ['Histórico', 'Embaixo ficam as diferenças dos últimos 60 dias, por pessoa.'],
+    ] },
+  { id: 'comprovantes', icon: 'pix', title: 'Comprovantes de Pix pelo WhatsApp', module: 'pix', go: '#/inicio', perm: 'finance',
+    what: 'Quando a cliente manda a foto ou o PDF do Pix do sinal no WhatsApp, o comprovante chega no painel para você aprovar. Nada é confirmado sozinho.',
+    steps: [
+      ['Aviso', 'No <b>Início</b> aparece "Comprovantes para conferir" e você recebe um aviso no WhatsApp do salão.'],
+      ['Conferir', 'Abra o app do banco e veja se entrou o valor esperado, que aparece ao lado do comprovante.'],
+      ['Aprovar', 'Se caiu, toque em <b>Pix caiu, aprovar</b>: o horário é confirmado, o sinal entra no caixa e a cliente recebe a confirmação.'],
+      ['Recusar', 'Se não caiu, toque em <b>Recusar</b> e escolha o motivo. A cliente é avisada para conferir e mandar de novo, e o horário fica reservado até o prazo do sinal.'],
+    ], tips: ['Com Mercado Pago a confirmação é automática; o comprovante manual serve para Pix direto na chave do salão.'] },
   { id: 'contas', icon: 'clock', title: 'Contas a pagar e a receber', module: 'financeiro', go: '#/financeiro?tab=pagar', perm: 'finance',
     what: 'Vencimentos, contas fixas, parcelas e avisos antes de vencer.',
     steps: [
@@ -114,9 +132,11 @@ const CH = [
   { id: 'estoque', icon: 'box', title: 'Estoque e produtos', module: 'estoque', go: '#/estoque',
     what: 'Controle de produtos de uso e de venda, com alerta de estoque baixo.',
     steps: [
-      ['Cadastrar', 'Toque em <b>Novo produto</b>: nome, quantidade, mínimo e preço de venda.'],
-      ['Entrada e saída', 'Use os botões de entrada (compra) e saída (uso ou perda) na linha do produto.'],
-      ['Venda', 'Produtos vendidos no fechamento do atendimento baixam o estoque sozinhos.'],
+      ['Cadastrar', 'Toque em <b>Novo produto</b>: nome, embalagem e conteúdo (ex.: frasco de 1000 ml), quantas tem, quando avisar, custo e preço de venda.'],
+      ['Produto fracionado', 'Com o conteúdo da embalagem, cada serviço gasta só a parte que usa (ex.: 30 ml de tinta) e a tela mostra frascos fechados + o que sobra do aberto.'],
+      ['Entrada e saída', 'Use <b>+</b> (compra) e <b>−</b> (uso ou perda) na linha do produto. Cada movimento fica no histórico do produto.'],
+      ['Vender produto', 'Toque em <b>Vender produto</b> para uma venda sem atendimento: produtos, quem vendeu (comissão), desconto e pagamento com troco ou cartão. Entra no caixa e baixa o estoque.'],
+      ['Venda no atendimento', 'Produtos vendidos no fechamento do atendimento também baixam sozinhos.'],
     ] },
   { id: 'equipe', icon: 'team', title: 'Equipe e acessos', go: '#/equipe', perm: 'team',
     what: 'Profissionais, horários de trabalho, folgas, comissões e quem pode ver o quê.',
@@ -187,10 +207,25 @@ const hl = (html, q) => {
   return html.replace(/(^|>)([^<]+)(?=<|$)/g, (m, a, txt) => a + txt.replace(new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi'), '<mark>$1</mark>'));
 };
 
+function tourCard(app) {
+  const chs = tourChapters(app); const p = tourProgress(app);
+  const done = chs.filter((c) => c.done).length; const total = fullTourSecs(app);
+  const at = p.at && chs.find((c) => c.id === p.at.chapter);
+  return `<section class="card card-pad man-tours" id="man-tours">
+    <div class="row between wrap" style="gap:10px"><div><h3 class="row" style="gap:8px;margin:0">${icon('play', 20)} Tour guiado</h3>
+      <p class="small muted" style="margin:4px 0 0">Passa por cada tela, abre as janelas e mostra cada botão. Tour completo: <b>cerca de ${fmtMin(total)}</b>, em ${chs.length} capítulos. Nada é salvo durante o tour.</p></div>
+      <div class="row wrap man-tour-b">${at ? `<button class="btn btn-primary" id="man-resume">${icon('play', 16)} Continuar: ${esc(at.title)}</button><button class="btn btn-ghost" id="man-tour">Começar do início</button>` : `<button class="btn btn-primary" id="man-tour">${icon('play', 16)} ${done ? 'Fazer o tour de novo' : 'Fazer o tour completo'}</button>`}</div></div>
+    <div class="row between small muted mt"><span>Capítulos feitos</span><b>${done} de ${chs.length}</b></div>
+    <div class="man-prog"><div style="width:${(done / chs.length) * 100}%"></div></div>
+    <div class="man-chs">${chs.map((c, i) => `<button type="button" class="man-chb ${c.done ? 'done' : ''}" data-ch="${c.id}" title="Ver só este capítulo"><span class="man-chi">${c.done ? icon('check', 16) : i + 1}</span><span class="grow"><b>${esc(c.title)}</b><span class="tiny muted">${c.steps.length} passos · ${fmtMin(c.secs)}</span></span>${icon('chevR', 14)}</button>`).join('')}</div>
+    <p class="tiny muted mt-s">Em cada tela, o botão <b>?</b> no alto revê o tour só daquela tela.</p>
+  </section>`;
+}
+
 export default {
   id: 'ajuda', title: 'Manual', icon: 'book',
   render(el, app) {
-    const ok = (c) => (!c.module || app.has(c.module)) && (!c.perm || app.can(c.perm));
+    const ok = (c) => (!c.module || app.has(c.module)) && (!c.perm || [].concat(c.perm).some((k) => app.can(k)));
     const chapters = CH.filter(ok).map((c) => ({ ...c, steps: c.steps.filter(([, , m]) => !m || app.has(m)) }));
     const q = norm(st.q.trim());
     const match = (txt) => !q || q.split(/\s+/).every((w) => norm(txt.replace(/<[^>]+>/g, '')).includes(w));
@@ -207,8 +242,8 @@ export default {
       <div class="man-hero card">
         <div class="grow"><h2>${icon('book', 22)} Manual do ${esc(S.salon.name || 'salão')}</h2><p class="muted">Tudo o que dá para fazer no sistema, explicado passo a passo. Use a busca ou escolha um assunto.</p>
           <div class="man-search">${icon('search', 18)}<input id="man-q" type="search" placeholder="Buscar: sinal, comissão, cancelar, conta fixa…" value="${esc(st.q)}" autocomplete="off"></div></div>
-        <div class="man-hero-b"><button class="btn btn-primary" id="man-tour">${icon('play', 18)} Fazer o tour guiado</button><span class="tiny muted">1 minuto, mostra cada parte da tela</span></div>
       </div>
+      ${!q ? tourCard(app) : ''}
       ${!q ? `<div class="card card-pad man-setup"><div class="row" style="justify-content:space-between"><b>${icon('sparkle')} Primeiros passos</b><span class="small muted">${done} de ${setup.length} feitos</span></div>
         <div class="man-prog"><div style="width:${(done / setup.length) * 100}%"></div></div>
         <div class="man-checks">${setup.map(([t, d, href, act]) => `<${href ? `a href="${href}"` : `button type="button" data-act="${act}"`} class="man-check ${d ? 'done' : ''}">${icon(d ? 'check' : 'chevR', 16)}<span>${esc(t)}</span></${href ? 'a' : 'button'}>`).join('')}</div></div>` : ''}
@@ -228,7 +263,9 @@ export default {
       </div></div>`;
     const inp = el.querySelector('#man-q');
     inp.oninput = () => { st.q = inp.value; clearTimeout(st.t); st.t = setTimeout(() => app.refresh(), 200); };
-    el.querySelector('#man-tour').onclick = () => panelTour(app);
+    el.querySelector('#man-tour')?.addEventListener('click', () => panelTour(app));
+    el.querySelector('#man-resume')?.addEventListener('click', () => panelTour(app, { resume: true }));
+    el.querySelectorAll('[data-ch]').forEach((b) => b.onclick = () => screenTour(app, b.dataset.ch));
     el.querySelectorAll('[data-jump]').forEach((a) => a.onclick = (e) => { e.preventDefault(); document.getElementById(`man-${a.dataset.jump}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
     el.querySelector('[data-act="copy"]')?.addEventListener('click', () => { copyText(app.bookingUrl(), 'Link copiado! Cole na bio do Instagram.'); try { localStorage.setItem('jz_link_copied', '1'); } catch {} app.refresh(); });
   },

@@ -1,3 +1,5 @@
+import { pickSelect, bindPicks } from '../lists.js';
+import { dayClosed } from '../cash.js';
 import { S } from '../app.js';
 import { norm, round2, esc, money, parseMoney, sortBy, today, addDays, fmtDate, monthStart, monthEnd, addMonths, monthLabel, sum, groupBy, PAY_METHODS, toCSV, downloadFile, pct, phoneFmt } from '../util.js';
 import { icon, empty, modal, toast, busy, confirmDialog, formData } from '../ui.js';
@@ -21,7 +23,7 @@ function monthData(app, ms) {
 export default {
   id: 'financeiro', module: 'financeiro', title: 'Financeiro', short: 'Caixa', icon: 'wallet',
   perm: (app) => app.can('finance'),
-  actions: () => `<button class="btn btn-ghost hide-m" id="fi-csv">${icon('download')} Exportar</button><button class="btn btn-soft" id="fi-out">− Despesa</button><button class="btn btn-primary" id="fi-in">+ Receita</button>`,
+  actions: () => `<button class="btn btn-ghost hide-m" id="fi-csv">${icon('download')} Exportar</button><button class="btn btn-soft" id="fi-out" title="Nova despesa" aria-label="Nova despesa">−<span class="hide-m"> Despesa</span></button><button class="btn btn-primary" id="fi-in">+ Receita</button>`,
   bindActions(el, app) {
     el.querySelector('#fi-in').onclick = () => openEntry({ type: 'in' });
     el.querySelector('#fi-out').onclick = () => openEntry({ type: 'out' });
@@ -184,8 +186,8 @@ export function openEntry(f) {
       <label class="field"><span>Descrição</span><input name="description" value="${esc(f.description || '')}" required placeholder="${type === 'out' ? 'Ex.: Aluguel, conta de luz, compra de tintas' : 'Ex.: Venda, serviço a receber'}"></label>
       <div class="grid2"><label class="field"><span>Valor${f.parts ? ' da parcela' : ''}</span><input name="amount" inputmode="decimal" value="${f.amount != null ? String(f.amount).replace('.', ',') : ''}" required ${lock}></label>
         <label class="field"><span id="fe-dl">${f.status === 'pendente' ? 'Vencimento' : 'Data'}</span><input type="date" name="date" value="${f.date || today()}" ${lock}></label></div>
-      ${!auto ? `<label class="field"><span>${type === 'out' ? 'Fornecedor / quem recebe' : 'De quem'} <i class="muted">(opcional)</i></span><input name="supplier" list="fe-s" value="${esc(f.supplier || '')}"><datalist id="fe-s">${[...new Set(pendingAll().concat(S.finance).map((x) => x.supplier).filter(Boolean))].slice(0, 60).map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>` : ''}
-      <div class="grid2"><label class="field"><span>Categoria</span><input name="category" list="fe-c" value="${esc(f.category || cats[0])}"><datalist id="fe-c">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
+      ${!auto ? `<label class="field"><span>${type === 'out' ? 'Fornecedor / quem recebe' : 'De quem'} <i class="muted">(opcional)</i></span>${pickSelect('supplier', { name: 'supplier', value: f.supplier || '', empty: 'Nenhum' })}</label>` : ''}
+      <div class="grid2"><label class="field"><span>Categoria</span>${pickSelect(type === 'in' ? 'inCat' : 'outCat', { name: 'category', value: f.category || cats[0] })}</label>
         <label class="field"><span>Forma</span><select name="method">${Object.entries(PAY_METHODS).map(([k, v]) => `<option value="${k}" ${k === (f.method || 'pix') ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
       <label class="field"><span>Situação</span><select name="status"><option value="pago" ${f.status !== 'pendente' ? 'selected' : ''}>${type === 'in' ? 'Recebido' : 'Pago'}</option><option value="pendente" ${f.status === 'pendente' ? 'selected' : ''}>${type === 'in' ? 'A receber' : 'A pagar'}</option></select></label>
       ${isNew && S.plan.has('contas') ? `<div class="field"><span>Repetir</span><div class="seg" id="fe-rep">${[['nao', 'Uma vez'], ['mensal', 'Todo mês'], ['parcelas', 'Parcelado']].map(([k, v], i) => `<label><input type="radio" name="repeat" value="${k}" ${i === 0 ? 'checked' : ''}><span>${v}</span></label>`).join('')}</div></div>
@@ -196,6 +198,7 @@ export function openEntry(f) {
     footer: `${!isNew && !auto ? `<button class="btn btn-ghost" id="fe-del" style="margin-right:auto;color:var(--err)">${icon('trash', 16)}</button>` : ''}${bill ? `<button class="btn btn-ghost" id="fe-bill" style="margin-right:auto">${icon('repeat', 16)} Conta fixa</button>` : ''}${f.apptId && S.appts.some((a) => a.id === f.apptId) ? '<button class="btn btn-ghost" id="fe-ap" style="margin-right:auto">Abrir atendimento</button>' : ''}<button class="btn btn-ghost" data-close>Cancelar</button><button class="btn btn-primary" id="fe-ok">Salvar</button>`,
   });
   const form = m.$('#fe');
+  bindPicks(form);
   const sync = () => {
     form.querySelector('#fe-dl').textContent = form.status.value === 'pendente' ? 'Vencimento' : 'Data';
     if (!isNew) return;
@@ -212,6 +215,7 @@ export function openEntry(f) {
     const amount = round2(parseMoney(d.amount));
     if (!d.description.trim() || !(amount > 0)) return toast('Preencha descrição e um valor maior que zero.', 'err');
     if (!d.date) return toast('Informe a data.', 'err');
+    if (dayClosed(d.date) || (f.id && f.date && dayClosed(f.date))) return toast('Esse dia já foi fechado no Caixa do dia. Reabra o dia para alterar.', 'err', 6000);
     const now = Date.now();
     try {
       if (auto) {
@@ -278,9 +282,9 @@ export function openBill(b, onDone) {
       <label class="field"><span>Descrição</span><input name="description" value="${esc(b.description || '')}" required placeholder="${type === 'out' ? 'Ex.: Aluguel' : 'Ex.: Aluguel da cadeira'}"></label>
       <div class="grid2"><label class="field"><span>Valor por mês</span><input name="amount" inputmode="decimal" value="${b.amount != null ? String(b.amount).replace('.', ',') : ''}" required></label>
         <label class="field"><span>Vence todo dia</span><input name="day" type="number" min="1" max="31" value="${b.day || 10}" required></label></div>
-      <div class="grid2"><label class="field"><span>Categoria</span><input name="category" list="bf-c" value="${esc(b.category || cats[0])}"><datalist id="bf-c">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
+      <div class="grid2"><label class="field"><span>Categoria</span>${pickSelect(type === 'in' ? 'inCat' : 'outCat', { name: 'category', value: b.category || cats[0] })}</label>
         <label class="field"><span>Forma</span><select name="method">${Object.entries(PAY_METHODS).map(([k, v]) => `<option value="${k}" ${k === (b.method || 'pix') ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
-      <label class="field"><span>${type === 'out' ? 'Fornecedor' : 'De quem'} <i class="muted">(opcional)</i></span><input name="supplier" value="${esc(b.supplier || '')}"></label>
+      <label class="field"><span>${type === 'out' ? 'Fornecedor' : 'De quem'} <i class="muted">(opcional)</i></span>${pickSelect('supplier', { name: 'supplier', value: b.supplier || '', empty: 'Nenhum' })}</label>
       <div class="grid2"><label class="field"><span>A partir de</span><input type="month" name="startMonth" value="${b.startMonth || today().slice(0, 7)}"></label>
         <label class="field"><span>Até <i class="muted">(opcional)</i></span><input type="month" name="endMonth" value="${b.endMonth || ''}"></label></div>
       <label class="switch"><input type="checkbox" name="active" ${b.active !== false ? "checked" : ""}> Ativa (lançar todo mês)</label>
@@ -288,6 +292,7 @@ export function openBill(b, onDone) {
     </form>`,
     footer: `${!isNew ? `<button class="btn btn-ghost" id="bf-del" style="margin-right:auto;color:var(--err)">${icon('trash', 16)} Excluir</button>` : ''}<button class="btn btn-ghost" data-close>Cancelar</button><button class="btn btn-primary" id="bf-ok">Salvar</button>`,
   });
+  bindPicks(m.$('#bf'));
   const futurePending = () => pendingAll().filter((f) => f.billId === b.id && f.date >= today());
   m.$('#bf-ok').onclick = (e) => busy(e.currentTarget, async () => {
     const d = formData(m.$('#bf'));

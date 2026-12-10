@@ -65,12 +65,25 @@ const phoneMatch = (s) => { const d = phoneKey(s); return d.length >= 12 ? d.sli
 const render = (tpl, v) => String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (v[k] != null ? String(v[k]) : m));
 const toMin = (t) => { const [h, m] = String(t || '0:0').split(':').map(Number); return h * 60 + (m || 0); };
 const daysBetween = (a, b) => Math.round((new Date(`${b}T12:00:00`) - new Date(`${a}T12:00:00`)) / 86400000);
-const vars = (a, salon) => ({
+// agendamento com vários serviços: um documento por serviço com o mesmo groupId (o 1º é o "líder")
+// link pessoal do horário (número + id aleatório): só quem recebeu no WhatsApp consegue abrir
+const mineLink = (phone, ids) => `${CFG.bookingUrl || S.salon.bookingUrl || ''}#h=${phoneKey(phone)}.${ids.join(',')}`;
+const groupOf = (a) => (a?.groupId ? [...S.appts.values()].filter((x) => x.groupId === a.groupId).sort((x, y) => (x.groupIndex || 0) - (y.groupIndex || 0)) : [a]);
+const companion = (a) => !!a?.groupId && (a.groupIndex || 0) > 0;
+const vars = (a, salon) => (a?.groupId && !companion(a) ? groupVars(a, salon) : baseVars(a, salon));
+function groupVars(a, salon) {
+  const g = groupOf(a).filter((x) => x.status !== 'cancelado'); const v = baseVars(a, salon);
+  if (g.length < 2) return v;
+  const pros = [...new Set(g.map((x) => x.professionalName).filter(Boolean))];
+  return { ...v, link_horario: mineLink(a.clientPhone, g.map((x) => x.id)), servico: a.groupLabel || g.map((x) => x.serviceName).join(' + '), profissional: pros.join(' e '), valor: money(g.reduce((t, x) => t + (Number(x.price) || 0), 0)), valor_sinal: money(g.reduce((t, x) => t + (Number(x.deposit?.amount) || 0), 0)), fim: g[g.length - 1].end || '' };
+}
+const baseVars = (a, salon) => ({
   nome: firstName(a.clientName), nome_completo: a.clientName || '', servico: a.serviceName || '', profissional: a.professionalName || '',
   data: a.date ? fmtDate(a.date) : '', dia_semana: a.date ? DOW[new Date(`${a.date}T12:00:00`).getDay()] : '', hora: a.start || '',
   valor: a.price != null ? money(a.price) : '', salao: salon.name || '', endereco: salon.address || '', telefone_salao: salon.phone || '',
   link: CFG.bookingUrl || salon.bookingUrl || '',
   valor_sinal: a.deposit?.amount != null ? money(a.deposit.amount) : '',
+  link_horario: a.id && a.clientPhone ? mineLink(a.clientPhone, [a.id]) : (CFG.bookingUrl || salon.bookingUrl || ''),
   link_avaliacao: salon.googleReviewUrl || '',
 });
 const hourNow = () => new Date().getHours() + new Date().getMinutes() / 60;
@@ -122,6 +135,12 @@ function watch() {
   db.collection('waitlist').where('status', 'in', ['ativa', 'avisada']).onSnapshot((snap) => {
     for (const ch of snap.docChanges()) { if (ch.type === 'removed') S.waitlist.delete(ch.doc.id); else S.waitlist.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() }); }
   }, (e) => log.error('waitlist', e.message));
+  db.collection('linkReq').onSnapshot((snap) => {
+    for (const ch of snap.docChanges()) if (ch.type === 'added') onLinkRequest(ch.doc).catch((e) => log.error('link meus horários', e.message));
+  }, (e) => log.error('linkReq', e.message));
+  db.collection('proofs').where('status', 'in', ['aprovado', 'recusado']).onSnapshot((snap) => {
+    for (const ch of snap.docChanges()) if (ch.type !== 'removed' && !ch.doc.data().notified) proofDecided(ch.doc).catch((e) => log.error('comprovante decidido', e.message));
+  }, (e) => log.error('proofs', e.message));
   db.collection('waCommands').where('status', '==', 'pendente').onSnapshot((snap) => {
     for (const ch of snap.docChanges()) if (ch.type === 'added') handleCommand(ch.doc).catch((e) => log.error('cmd', e.message));
   }, (e) => log.error('waCommands', e.message));
@@ -224,10 +243,11 @@ async function automations() {
     const at = apptTime(a); const r = a.reminders || {}; const v = vars(a, salon);
     const active = ['agendado', 'confirmado'].includes(a.status);
     const created = a.createdAt || 0;
+    const comp = companion(a); // 2º serviço em diante do mesmo agendamento: a cliente recebe uma mensagem só (a do 1º)
     const fresh = created >= S.installedAt; // nunca dispara para agendamentos antigos à instalação
     try {
       // 1) confirmação ao agendar
-      if (S.wa.confirm && active && fresh && !r.confirm && at > now && a.clientPhone && !optedOut(a) && now - created < 6 * 3600000) {
+      if (S.wa.confirm && !comp && active && fresh && !r.confirm && at > now && a.clientPhone && !optedOut(a) && now - created < 6 * 3600000) {
         await markAndSend(a, 'confirm', { to: a.clientPhone, name: a.clientName, kind: 'confirm', text: render(t.confirm, v) });
       }
       // 2) aviso à profissional (agendamento online)
@@ -237,13 +257,13 @@ async function automations() {
         else await markAndSend(a, 'staffNew', null);
       }
       // 3) lembrete da véspera (entre 24h e 3h antes, das 8h às 20h, se não acabou de marcar)
-      if (S.wa.reminder24 && active && !r.r24 && a.clientPhone && !optedOut(a) && at - now <= 24 * 3600000 && at - now > 3 * 3600000 && h >= 8 && h < 20.5) {
+      if (S.wa.reminder24 && !comp && active && !r.r24 && a.clientPhone && !optedOut(a) && at - now <= 24 * 3600000 && at - now > 3 * 3600000 && h >= 8 && h < 20.5) {
         if (at - created < 26 * 3600000) await markAndSend(a, 'r24', null); // marcou há pouco: já recebeu a confirmação
         else await markAndSend(a, 'r24', { to: a.clientPhone, name: a.clientName, kind: 'reminder24', text: render(t.reminder24, v) });
       }
       // 4) lembrete no dia (X horas antes)
       const hh = Math.max(1, Number(S.wa.reminder2hHours) || 2) * 3600000;
-      if (S.wa.reminder2h && active && !r.r2h && a.clientPhone && !optedOut(a) && at - now <= hh && at > now + 15 * 60000) {
+      if (S.wa.reminder2h && !comp && active && !r.r2h && a.clientPhone && !optedOut(a) && at - now <= hh && at > now + 15 * 60000) {
         if (at - created < hh + 30 * 60000) await markAndSend(a, 'r2h', null);
         else await markAndSend(a, 'r2h', { to: a.clientPhone, name: a.clientName, kind: 'reminder2h', text: render(t.reminder2h, v) });
       }
@@ -258,19 +278,19 @@ async function automations() {
       }
       // 7) pós-atendimento (com pesquisa de satisfação)
       const after = Math.max(1, Number(S.wa.afterVisitHours) || 3) * 3600000;
-      if (S.wa.afterVisit && a.status === 'concluido' && !r.after && a.clientPhone && !optedOut(a) && a.completedAt && a.completedAt >= S.installedAt && now - a.completedAt >= after && now - a.completedAt < 36 * 3600000 && h >= 9 && h < 20.5) {
+      if (S.wa.afterVisit && !comp && a.status === 'concluido' && !r.after && a.clientPhone && !optedOut(a) && a.completedAt && a.completedAt >= S.installedAt && now - a.completedAt >= after && now - a.completedAt < 36 * 3600000 && h >= 9 && h < 20.5) {
         await markAndSend(a, 'after', { to: a.clientPhone, name: a.clientName, kind: 'afterVisit', text: render(t.afterVisit, v) });
       }
       // 8) sinal via Pix: envia o código para a cliente
-      if (S.wa.deposit && a.status === 'aguardando_sinal' && fresh && !r.depReq && a.clientPhone && a.notify !== false && (a.deposit?.expiresAt || 0) > now + 3 * 60000) {
-        const code = await pixCodeFor(a);
+      if (S.wa.deposit && !comp && a.status === 'aguardando_sinal' && fresh && !r.depReq && a.clientPhone && a.notify !== false && (a.deposit?.expiresAt || 0) > now + 3 * 60000) {
+        const code = await pixCodeFor(a, groupDeposit(a));
         if (code) {
           const left = Math.max(1, Math.round(((a.deposit?.expiresAt || now) - now) / 60000));
           await markAndSend(a, 'depReq', { to: a.clientPhone, name: a.clientName, kind: 'depositRequest', text: render(t.depositRequest, { ...v, pix: code, prazo: left }) });
         }
       }
       // 9) sinal não pago: avisa que o horário foi liberado
-      if (S.wa.deposit && a.status === 'cancelado' && a.cancelledBy === 'sistema' && a.deposit?.status === 'expirado' && !r.depExp && a.clientPhone && a.notify !== false && (a.cancelledAt || 0) >= S.installedAt && at > now) {
+      if (S.wa.deposit && !comp && a.status === 'cancelado' && a.cancelledBy === 'sistema' && a.deposit?.status === 'expirado' && !r.depExp && a.clientPhone && a.notify !== false && (a.cancelledAt || 0) >= S.installedAt && at > now) {
         await markAndSend(a, 'depExp', { to: a.clientPhone, name: a.clientName, kind: 'depositExpired', text: render(t.depositExpired, v) });
       }
       // 10) horário cancelado → avisa a lista de espera
@@ -286,10 +306,14 @@ async function automations() {
 // Sinal via Pix
 // ---------------------------------------------------------------------------
 function depositCfg() { return S.salon.deposit || {}; }
-async function pixCodeFor(a) {
+/** Sinal do agendamento todo (soma dos serviços do grupo que ainda aguardam). */
+function groupDeposit(a) {
+  return Math.round(groupOf(a).filter((x) => x.status === 'aguardando_sinal').reduce((t, x) => t + (Number(x.deposit?.amount) || 0), 0) * 100) / 100 || Number(a.deposit?.amount) || 0;
+}
+async function pixCodeFor(a, amount) {
   const d = depositCfg();
   if (a.deposit?.mode === 'mercadopago') return S.payments.get(a.id)?.qr || null; // espera o Mercado Pago gerar
-  try { return pixPayload({ key: d.pixKey, name: d.pixName || S.salon.name, city: d.pixCity || 'Brasil', amount: a.deposit?.amount, txid: 'AG' + a.id }); }
+  try { return pixPayload({ key: d.pixKey, name: d.pixName || S.salon.name, city: d.pixCity || 'Brasil', amount: amount ?? a.deposit?.amount, txid: 'AG' + a.id }); }
   catch (e) { log.warn('pix manual', e.message); return null; }
 }
 // valor do sinal recalculado no servidor (nunca confia no valor que veio do navegador)
@@ -339,11 +363,17 @@ async function deposits() {
       const exp = a.deposit.expiresAt || 0;
       if (a.deposit.mode === 'mercadopago') {
         if (!mp.enabled) { if (exp < now - 60000) await expireHold(a); continue; }
+        if (companion(a)) {
+          const lead = S.appts.get(a.groupId);
+          if (lead && ['pago', 'pago_apos_expirar'].includes(lead.deposit?.status)) await confirmDepositPaid(a, { mpId: S.payments.get(lead.id)?.mpId });
+          else if (exp < now - 60000) await expireHold(a);
+          continue;
+        }
         let pay = S.payments.get(a.id);
         if (!pay) { const doc = await db.doc(`payments/${a.id}`).get(); pay = doc.exists ? doc.data() : null; if (pay) S.payments.set(a.id, pay); }
         if (!pay && exp > now + 2 * 60000) {
           try {
-            const amount = expectedDeposit(a) || a.deposit.amount;
+            const amount = Math.round(groupOf(a).filter((x) => x.status === 'aguardando_sinal').reduce((t, x) => t + (expectedDeposit(x) || Number(x.deposit?.amount) || 0), 0) * 100) / 100 || expectedDeposit(a) || a.deposit.amount;
             const r = await mp.createPix({ apptId: a.id, amount, description: `Sinal ${a.serviceName} ${fmtDate(a.date)} ${a.start} — ${S.salon.name || ''}`, expiresAt: exp, payerName: a.clientName });
             pay = { mpId: r.id, status: r.status, qr: r.qr, qrBase64: r.qrBase64, amount, expiresAt: exp, createdAt: now };
             await db.doc(`payments/${a.id}`).set(pay);
@@ -361,7 +391,9 @@ async function deposits() {
           if (st?.status === 'approved') {
             await db.doc(`payments/${a.id}`).set({ status: 'approved', approvedAt: now }, { merge: true });
             S.payments.set(a.id, { ...pay, status: 'approved' });
-            await confirmDepositPaid(a, { mpId: pay.mpId, amount: st.amount });
+            const g = groupOf(a);
+            await confirmDepositPaid(a, { mpId: pay.mpId, amount: g.length > 1 ? undefined : st.amount });
+            for (const x of g) if (x.id !== a.id && x.status === 'aguardando_sinal') await confirmDepositPaid(x, { mpId: pay.mpId });
             continue;
           }
           if (st && st.status !== pay.status) { await db.doc(`payments/${a.id}`).set({ status: st.status }, { merge: true }); pay.status = st.status; }
@@ -529,31 +561,51 @@ async function onReminderReply(phone, clean, pushName) {
   if (!yes && !no) return false;
   const key = phoneMatch(phone);
   const now = Date.now();
+  // responde ao horário do ÚLTIMO lembrete enviado (não ao próximo da agenda)
+  const sentAt = (a) => Math.max(a.reminders?.confirm || 0, a.reminders?.r24 || 0, a.reminders?.r2h || 0);
   const cand = [...S.appts.values()]
-    .filter((a) => ['agendado', 'confirmado'].includes(a.status) && phoneMatch(a.clientPhone) === key && apptTime(a) > now)
-    .sort((a, b) => apptTime(a) - apptTime(b));
+    .filter((a) => ['agendado', 'confirmado'].includes(a.status) && !companion(a) && phoneMatch(a.clientPhone) === key && apptTime(a) > now && sentAt(a) > 0)
+    .sort((a, b) => sentAt(b) - sentAt(a) || apptTime(a) - apptTime(b));
   const a = cand[0];
   if (!a) return false;
-  // só reage se o salão mandou mensagem sobre esse horário
-  const r = a.reminders || {};
-  if (!r.confirm && !r.r24 && !r.r2h) return false;
+  const group = groupOf(a).filter((x) => ['agendado', 'confirmado'].includes(x.status));
+  const minH = Number(S.salon.cancelMinHours ?? 4) || 0;
+  if (no && minH && apptTime(a) - now < minH * 3600000) {
+    await db.collection('messages').add({ direction: 'in', from: phoneKey(phone), name: pushName || a.clientName, text: clean.slice(0, 500), kind: 'replyCancelLate', apptId: a.id, status: 'recebida', createdAt: now });
+    await queueMsg({ to: a.clientPhone, name: a.clientName, apptId: a.id, kind: 'replyCancelLate', text: render(tplOf('replyCancelLate'), { ...vars(a, S.salon), horas: minH }) });
+    await handoff(phone, a.clientName, `quer cancelar com menos de ${minH}h`);
+    log.info('cancelamento fora do prazo: passado para a equipe', a.id);
+    return true;
+  }
   await db.collection('messages').add({ direction: 'in', from: phoneKey(phone), name: pushName || a.clientName, text: clean.slice(0, 500), kind: yes ? 'replyConfirmed' : 'replyCancelled', apptId: a.id, status: 'recebida', createdAt: now });
   const v = vars(a, S.salon);
   if (yes) {
     if (a.status !== 'confirmado' || !a.confirmedByClient) {
-      await db.collection('appointments').doc(a.id).update({ status: 'confirmado', confirmedByClient: true, confirmedAt: now });
-      await db.doc(`clientIndex/${a.clientPhone}/bookings/${a.id}`).set({ status: 'confirmado' }, { merge: true }).catch(() => {});
+      for (const x of group) {
+        await db.collection('appointments').doc(x.id).update({ status: 'confirmado', confirmedByClient: true, confirmedAt: now });
+        await db.doc(`clientIndex/${x.clientPhone}/bookings/${x.id}`).set({ status: 'confirmado' }, { merge: true }).catch(() => {});
+      }
     }
     await queueMsg({ to: a.clientPhone, name: a.clientName, apptId: a.id, kind: 'replyConfirmed', text: render(tplOf('replyConfirmed'), v) });
     log.info('cliente confirmou', a.id);
   } else {
-    await cancelByClient(a, 'whatsapp');
+    for (const x of group) await cancelByClient(x, 'whatsapp');
     await queueMsg({ to: a.clientPhone, name: a.clientName, apptId: a.id, kind: 'replyCancelled', text: render(tplOf('replyCancelled'), v) });
     log.info('cliente cancelou', a.id);
   }
   return true;
 }
-const DEFAULT_REPLY = { replyConfirmed: 'Perfeito, {nome}! Presença confirmada para {data} às {hora}. Até lá! 💕', replyCancelled: 'Tudo bem, {nome}. Cancelamos seu horário de {data} às {hora}.\nQuando quiser remarcar: {link}' };
+const DEFAULT_REPLY = {
+  replyConfirmed: 'Perfeito, {nome}! Presença confirmada para {data} às {hora}. Até lá! 💕',
+  replyCancelled: 'Tudo bem, {nome}. Cancelamos seu horário de {data} às {hora}.\nQuando quiser remarcar: {link}',
+  replyCancelLate: 'Oi, {nome}! Faltam menos de {horas}h para o seu horário de {data} às {hora}, então o cancelamento precisa ser com a equipe. Já avisei aqui e logo alguém fala com você. 💕',
+  mineLink: 'Oi, {nome}! Seus próximos horários:\n{horarios}\n\nPara ver, pagar o sinal ou cancelar: {link_horario}',
+  proofReceived: 'Recebemos seu comprovante, {nome}! 💕\nAgora a equipe confere o Pix de {valor_sinal} e você recebe a confirmação do horário de {data} às {hora} aqui mesmo.',
+  proofNoBooking: 'Oi, {nome}! Recebi sua imagem, mas não achei nenhum horário aguardando sinal no seu número. Se for um comprovante, responda *5* que a equipe confere pra você. 💕',
+  proofAlertSalon: '🧾 *Comprovante de Pix recebido*\n{nome_completo} · {servico}\n{data} às {hora} · sinal {valor_sinal}\n\nConfira se o valor caiu e aprove no painel: Início › Comprovantes a conferir.',
+  proofApproved: 'Pix conferido, {nome}! ✅ Seu horário de {data} às {hora} está confirmado. Até lá! 💕',
+  proofRejected: 'Oi, {nome}. Não conseguimos confirmar o Pix do seu comprovante{motivo}. Pode conferir e mandar de novo? Se precisar, responda *5* para falar com a equipe.',
+};
 const tplOf = (k) => S.wa.templates?.[k] || MENU_TEMPLATES[k] || DEFAULT_REPLY[k] || '';
 
 async function cancelByClient(a, via) {
@@ -724,6 +776,82 @@ function jidToPhone(key = {}) {
 function textOf(msg = {}) {
   return msg.conversation || msg.extendedTextMessage?.text || msg.buttonsResponseMessage?.selectedDisplayText || msg.listResponseMessage?.title || msg.templateButtonReplyMessage?.selectedDisplayText || '';
 }
+// ---------------------------------------------------------------------------
+// Comprovante de Pix enviado pela cliente (foto ou PDF). NUNCA confirma sozinho:
+// guarda para a July conferir no painel (Aprovar/Recusar) e avisa as duas.
+// ---------------------------------------------------------------------------
+function mediaOf(msg = {}) {
+  const m = msg.imageMessage || msg.documentMessage || msg.documentWithCaptionMessage?.message?.documentMessage;
+  if (!m) return null;
+  const mime = m.mimetype || (msg.imageMessage ? 'image/jpeg' : 'application/octet-stream');
+  if (!/^image\/|^application\/pdf/.test(mime)) return null;
+  return { mime, caption: m.caption || msg.documentWithCaptionMessage?.message?.documentMessage?.caption || '', fileName: m.fileName || '', size: Number(m.fileLength) || 0, base64: msg.base64 || null };
+}
+const PROOF_PART = 700000; // caracteres por pedaço (documento do Firestore tem limite de 1 MB)
+async function onProof(phone, m, media) {
+  if (!S.wa.enabled) return;
+  const now = Date.now(); const key = phoneMatch(phone);
+  const msgId = m.key?.id || `${phoneKey(phone)}_${now}`;
+  const ref = db.collection('proofs').doc(String(msgId).replace(/[^\w-]/g, '').slice(0, 120) || String(now));
+  if ((await ref.get()).exists) return; // webhook repetido
+  const pend = [...S.appts.values()].filter((a) => a.status === 'aguardando_sinal' && !companion(a) && phoneMatch(a.clientPhone) === key && a.deposit?.mode !== 'mercadopago')
+    .sort((a, b) => (a.deposit?.expiresAt || 0) - (b.deposit?.expiresAt || 0));
+  const a = pend[0];
+  const name = clientNameOf(phone, m.pushName) || a?.clientName || m.pushName || '';
+  if (!a) {
+    // sem horário aguardando sinal: não é comprovante de agendamento; segue o fluxo normal se tiver legenda
+    if (media.caption) return onIncoming(phone, media.caption, m.pushName);
+    await queueMsg({ to: phoneKey(phone), name, kind: 'proofNoBooking', text: render(tplOf('proofNoBooking'), { nome: firstName(name) }) });
+    return;
+  }
+  let b64 = media.base64;
+  if (!b64) b64 = await evo.mediaBase64(m).catch((e) => { log.warn('baixar mídia', e.message); return null; });
+  b64 = b64 ? String(b64).replace(/^data:[^,]+,/, '') : null;
+  const parts = b64 ? Math.ceil(b64.length / PROOF_PART) : 0;
+  const g = groupOf(a).filter((x) => x.status === 'aguardando_sinal');
+  const expected = Math.round(g.reduce((t, x) => t + (Number(x.deposit?.amount) || 0), 0) * 100) / 100;
+  const batch = db.batch();
+  batch.set(ref, { status: 'pendente', apptId: a.id, apptIds: g.map((x) => x.id), groupId: a.groupId || null, phone: phoneKey(phone), clientName: a.clientName, clientId: a.clientId || null, serviceName: a.groupLabel || a.serviceName, professionalName: a.professionalName, date: a.date, start: a.start, expected, mime: media.mime, fileName: media.fileName || null, caption: String(media.caption || '').slice(0, 300), parts, hasFile: parts > 0, expiresAt: a.deposit?.expiresAt || null, createdAt: now });
+  for (let i = 0; i < parts; i++) batch.set(ref.collection('parts').doc(String(i)), { i, data: b64.slice(i * PROOF_PART, (i + 1) * PROOF_PART) });
+  for (const x of g) batch.update(db.collection('appointments').doc(x.id), { 'deposit.proofId': ref.id, 'deposit.proofAt': now });
+  await batch.commit();
+  await db.collection('messages').add({ direction: 'in', from: phoneKey(phone), name, text: `[comprovante ${media.mime.startsWith('image') ? 'imagem' : 'PDF'}]${media.caption ? ' ' + media.caption.slice(0, 200) : ''}`, kind: 'proof', apptId: a.id, status: 'recebida', createdAt: now });
+  const v = vars(a, S.salon);
+  await queueMsg({ to: a.clientPhone, name: a.clientName, apptId: a.id, kind: 'proofReceived', text: render(tplOf('proofReceived'), { ...v, valor_sinal: money(expected) }) });
+  if (S.salon.phone && !isStaffNumber(phone)) await queueMsg({ to: S.salon.phone, name: 'Salão', apptId: a.id, kind: 'proofAlert', text: render(tplOf('proofAlertSalon'), { ...v, valor_sinal: money(expected) }) });
+  log.info('comprovante recebido', a.id, ref.id, parts ? `${parts} parte(s)` : 'sem arquivo');
+}
+// "Meus horários": manda o link SÓ para o próprio número e só se ele tiver horário marcado (anti-spam)
+const linkSent = new Map();
+async function onLinkRequest(doc) {
+  const { phone } = doc.data() || {};
+  await doc.ref.delete().catch(() => {});
+  if (!S.wa.enabled || !phone) return;
+  const k = phoneMatch(phone); const now = Date.now();
+  const hist = (linkSent.get(k) || []).filter((t) => now - t < 24 * 3600000);
+  if (hist.length >= 3 || (hist.length && now - hist[hist.length - 1] < 5 * 60000)) { log.warn('link de horários: limite', phoneKey(phone)); return; }
+  const list = upcomingOf(phone);
+  if (!list.length) return; // não manda nada para número sem agendamento
+  linkSent.set(k, [...hist, now]);
+  const leads = list.filter((a) => !companion(a));
+  const lines = leads.slice(0, 6).map((a) => { const v = vars(a, S.salon); return `• ${v.servico} · ${v.dia_semana}, ${v.data} às ${v.hora}`; });
+  const ids = list.map((a) => a.id);
+  const text = render(tplOf('mineLink'), { nome: firstName(list[0].clientName), horarios: lines.join('\n'), link_horario: mineLink(phone, ids.slice(0, 8)) });
+  await queueMsg({ to: list[0].clientPhone, name: list[0].clientName, kind: 'mineLink', text });
+  log.info('link de horários enviado', phoneKey(phone), ids.length);
+}
+
+// Depois que a July decide no painel, o robô avisa a cliente (uma vez)
+async function proofDecided(doc) {
+  const p = doc.data(); if (p.notified) return;
+  const a = S.appts.get(p.apptId) || { clientName: p.clientName, clientPhone: p.phone, date: p.date, start: p.start, serviceName: p.serviceName };
+  const ok = await db.runTransaction(async (tx) => { const d = await tx.get(doc.ref); if (d.data()?.notified) return false; tx.update(doc.ref, { notified: Date.now() }); return true; });
+  if (!ok || !p.phone) return;
+  const v = vars(a, S.salon);
+  if (p.status === 'aprovado') await queueMsg({ to: p.phone, name: p.clientName, apptId: p.apptId, kind: 'proofApproved', text: render(tplOf('proofApproved'), v) });
+  else if (p.status === 'recusado') await queueMsg({ to: p.phone, name: p.clientName, apptId: p.apptId, kind: 'proofRejected', text: render(tplOf('proofRejected'), { ...v, motivo: p.rejectReason ? ` (${p.rejectReason})` : '' }) });
+}
+
 async function onWebhook(body) {
   const ev = String(body?.event || '').toLowerCase().replace(/_/g, '.');
   const data = body?.data || {};
@@ -745,6 +873,8 @@ async function onWebhook(body) {
       }
       if (/@g\.us$/.test(m.key.remoteJid || '')) continue;
       const phone = jidToPhone(m.key);
+      const media = mediaOf(m.message);
+      if (phone && media) { await onProof(phone, m, media).catch((e) => log.error('comprovante', e.message)); continue; }
       const text = textOf(m.message);
       if (phone && text) await onIncoming(phone, text, m.pushName);
     }

@@ -31,7 +31,7 @@ export const TEMPLATES = {
   confirm: {
     label: 'Confirmação do agendamento',
     help: 'Enviada assim que o horário é marcado (online ou pelo painel).',
-    text: 'Olá, {nome}! 💕\nSeu horário no *{salao}* está agendado:\n\n📅 {dia_semana}, {data} às {hora}\n✨ {servico} com {profissional}\n\nSe precisar remarcar, é só responder esta mensagem. Até lá!',
+    text: 'Olá, {nome}! 💕\nSeu horário no *{salao}* está agendado:\n\n📅 {dia_semana}, {data} às {hora}\n✨ {servico} com {profissional}\n\nVer ou cancelar: {link_horario}\nSe precisar remarcar, é só responder esta mensagem. Até lá!',
   },
   reminder24: {
     label: 'Lembrete do dia anterior',
@@ -91,7 +91,7 @@ export const TEMPLATES = {
   depositRequest: {
     label: 'Sinal: pedido de pagamento',
     help: 'Enviada quando o horário precisa de sinal via Pix. {pix} é o código copia e cola.',
-    text: 'Oi, {nome}! Para garantir seu horário de {data} às {hora} ({servico}), faça o Pix do sinal de *{valor_sinal}* em até {prazo} minutos.\n\nPix copia e cola:\n{pix}',
+    text: 'Oi, {nome}! Para garantir seu horário de {data} às {hora} ({servico}), faça o Pix do sinal de *{valor_sinal}* em até {prazo} minutos.\n\nPix copia e cola:\n{pix}\n\nDepois, mande a foto do comprovante aqui. 💕',
   },
   depositExpired: {
     label: 'Sinal: prazo encerrado',
@@ -214,4 +214,4 @@ export const DEFAULT_HOURS = {
 
 export const SERVICE_CATEGORIES = ['Cabelo', 'Coloração', 'Tratamentos', 'Unhas', 'Sobrancelhas e cílios', 'Maquiagem', 'Estética', 'Outros'];
 export const EXPENSE_CATEGORIES = ['Aluguel', 'Produtos', 'Comissões', 'Devolução de sinal', 'Devolução de pacote', 'Salários', 'Contas (água/luz/internet)', 'Marketing', 'Impostos', 'Manutenção', 'Taxas de cartão', 'Outros'];
-export const INCOME_CATEGORIES = ['Atendimento', 'Sinal', 'Venda de produto', 'Pacote', 'Outros'];
+export const INCOME_CATEGORIES = ['Atendimento', 'Sinal', 'Venda de produto', 'Pacote', 'Gorjeta', 'Outros'];

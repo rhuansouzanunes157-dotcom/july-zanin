@@ -25,17 +25,22 @@ export default {
     const pros = admin ? app.activePros().concat(S.pros.filter((p) => p.active === false)) : S.pros.filter((p) => p.id === S.myPro);
     const done = S.appts.filter((a) => a.status === 'concluido' && a.date >= st.from && a.date <= st.to);
     const rows = pros.map((p) => {
-      const list = done.filter((a) => a.professionalId === p.id);
+      // só entra comissão do que a cliente já pagou (fiado e pacote não pago ficam esperando)
+      const all = done.filter((a) => a.professionalId === p.id);
+      const unpaid = (a) => !a.payoutId && (a.checkout?.paidStatus === 'pendente' || (a.packageId && S.packages.find((k) => k.id === a.packageId)?.paidStatus === 'pendente'));
+      const waiting = all.filter(unpaid);
+      const list = all.filter((a) => !unpaid(a));
       const comm = sum(list, (a) => a.commissionValue || 0);
       const paid = sum(list.filter((a) => a.payoutId), (a) => a.commissionValue || 0);
       const ppct = Number(S.staffPriv[p.id]?.productCommission) || 0;
       const openList = list.filter((a) => !a.payoutId);
-      const prodSold = sum(openList, (a) => sum(a.checkout?.products || [], (l) => l.price * l.qty));
+      const sales = S.sales.filter((x) => x.sellerId === p.id && !x.payoutId && x.date >= st.from && x.date <= st.to);
+      const prodSold = round2(sum(openList, (a) => sum(a.checkout?.products || [], (l) => l.price * l.qty)) + sum(sales, (x) => x.total));
       const prodComm = round2(prodSold * ppct / 100);
       const vales = S.payouts.filter((x) => x.kind === 'vale' && x.professionalId === p.id && !x.closingId);
       const valesSum = round2(sum(vales, (x) => x.amount));
       const open = round2(comm - paid);
-      return { p, list, openList, n: list.length, rev: sum(list, (a) => a.checkout?.commissionBase ?? a.checkout?.service ?? a.price), comm, paid, open, ppct, prodSold, prodComm, vales, valesSum, net: round2(open + prodComm - valesSum) };
+      return { p, list, openList, waiting, waitComm: round2(sum(waiting, (a) => a.commissionValue || 0)), n: list.length, rev: sum(list, (a) => a.checkout?.commissionBase ?? a.checkout?.service ?? a.price), comm, paid, open, ppct, prodSold, prodComm, sales, vales, valesSum, net: round2(open + prodComm - valesSum) };
     }).filter((r) => r.n || r.p.active !== false);
     const payouts = sortBy(S.payouts.filter((x) => (admin || x.professionalId === S.myPro) && x.kind !== 'vale'), '-paidAt').slice(0, 30);
     const vales = sortBy(S.payouts.filter((x) => (admin || x.professionalId === S.myPro) && x.kind === 'vale'), '-paidAt').slice(0, 30);
@@ -44,28 +49,29 @@ export default {
     el.innerHTML = `
       <div class="toolbar">
         <div class="chips">${[['semana', '7 dias'], ['q1', '1ª quinzena'], ['q2', '2ª quinzena'], ['mes', 'Este mês'], ['anterior', 'Mês anterior']].map(([k, v]) => `<button class="chip ${st.preset === k ? 'on' : ''}" data-p="${k}">${v}</button>`).join('')}</div>
-        <div class="row"><input type="date" id="c-from" value="${st.from}" style="width:auto"><span class="muted">até</span><input type="date" id="c-to" value="${st.to}" style="width:auto"></div>
+        <div class="row date-range"><input type="date" id="c-from" value="${st.from}" style="width:auto"><span class="muted">até</span><input type="date" id="c-to" value="${st.to}" style="width:auto"></div>
         ${admin ? `<button class="btn btn-ghost btn-sm" id="c-csv">${icon('download', 15)} Exportar</button><button class="btn btn-ghost btn-sm" id="c-vale">${icon('wallet', 15)} Registrar vale</button>` : ''}
       </div>
       ${admin && isMonth ? `<div class="alert pink mb">${icon('clipboard')}<div class="grow"><b>Fechamento de ${monthLabel(st.from).toLowerCase()}</b><div class="small">Gera o extrato de cada profissional com serviços, produtos e vales descontados, pronto para imprimir e assinar.</div></div></div>` : ''}
-      <div class="kpis mb" style="grid-template-columns:repeat(3,1fr)">
+      <div class="kpis mb k3" style="grid-template-columns:repeat(3,minmax(0,1fr))">
         <div class="card kpi"><span class="k-label">${icon('scissors')} Atendimentos</span><span class="k-val">${sum(rows, (r) => r.n)}</span><span class="k-sub">${fmtDate(st.from, { short: true })} a ${fmtDate(st.to, { short: true })}</span></div>
         <div class="card kpi"><span class="k-label">${icon('percent')} Comissões geradas</span><span class="k-val">${money(sum(rows, (r) => r.comm))}</span></div>
         <div class="card kpi"><span class="k-label">${icon('wallet')} ${admin ? 'A pagar' : 'A receber'}</span><span class="k-val" style="color:var(--primary-600)">${money(sum(rows, (r) => r.open))}</span><span class="k-sub">já pago: ${money(sum(rows, (r) => r.paid))}</span></div>
       </div>
-      <div class="list-cards">${rows.map((r) => `<div class="card pro-card">
+      <div class="list-cards pro-list">${rows.map((r) => `<div class="card pro-card">
         <div class="top-row">${avatar(r.p.name, r.p.color, 44)}<div class="grow"><b>${esc(r.p.name)}</b><div class="small muted">${S.staffPriv[r.p.id]?.commission ?? '—'}% padrão</div></div></div>
         <div class="stat-row"><div><b>${r.n}</b><span>atendimentos</span></div><div><b>${money(r.rev)}</b><span>em serviços</span></div><div><b>${money(r.comm)}</b><span>comissão</span></div></div>
-        ${r.prodComm || r.valesSum ? `<div class="small muted">${r.prodComm ? `+ ${money(r.prodComm)} produtos (${r.ppct}%)` : ''}${r.valesSum ? ` · − ${money(r.valesSum)} em vales` : ''}</div>` : ''}
-        <div class="row between"><span>${r.net > 0 ? `<b style="color:var(--primary-600)">${money(r.net)}</b> <span class="small muted">${admin ? 'a pagar' : 'a receber'}</span>` : r.open > 0 || r.prodComm ? `<span class="small muted">vales cobrem o saldo</span>` : '<span class="badge ok">tudo pago</span>'}</span>
+        ${r.waiting.length ? `<div class="small" style="color:var(--warn)">${icon('clock', 13)} ${money(r.waitComm)} aguardando a cliente pagar (${r.waiting.length} atend.)</div>` : ''}
+        ${r.prodComm || r.valesSum ? `<div class="small muted">${[r.prodComm ? `+ ${money(r.prodComm)} em produtos (${r.ppct}%)` : '', r.valesSum ? `− ${money(r.valesSum)} em vales` : ''].filter(Boolean).join(' · ')}</div>` : ''}
+        <div class="row between wrap" style="gap:8px"><span>${r.net > 0 ? `<b style="color:var(--primary-600)">${money(r.net)}</b> <span class="small muted">${admin ? 'a pagar' : 'a receber'}</span>` : r.open > 0 || r.prodComm ? `<span class="small muted">vales cobrem o saldo</span>` : '<span class="badge ok">tudo pago</span>'}</span>
           <div class="row"><button class="btn btn-ghost btn-sm" data-det="${r.p.id}">Extrato</button>${admin && (r.open > 0 || r.prodComm > 0) ? `<button class="btn btn-primary btn-sm" data-pay="${r.p.id}">${isMonth ? 'Fechar mês' : 'Pagar'}</button>` : ''}</div></div>
       </div>`).join('') || empty('Sem profissionais.', 'team')}</div>
       ${closings.length ? `<h3 class="section-title">${icon('clipboard')} Fechamentos</h3>
-      <div class="card"><table class="tbl"><tbody>${closings.map((x) => `<tr class="click" data-cl="${x.id}"><td class="nowrap">${monthLabel(x.from)}</td><td>${esc(x.professionalName || app.proName(x.professionalId))}</td><td class="small muted">${x.count} atend. · comissão ${money(x.commission)}${x.productCommission ? ` + produtos ${money(x.productCommission)}` : ''}${x.advances ? ` − vales ${money(x.advances)}` : ''}</td><td class="num"><b>${money(x.net)}</b></td><td><span class="badge ok">pago</span></td></tr>`).join('')}</tbody></table></div>` : ''}
+      <div class="card table-wrap"><table class="tbl"><tbody>${closings.map((x) => `<tr class="click" data-cl="${x.id}"><td class="nowrap">${monthLabel(x.from)}</td><td>${esc(x.professionalName || app.proName(x.professionalId))}</td><td class="small muted">${x.count} atend. · comissão ${money(x.commission)}${x.productCommission ? ` + produtos ${money(x.productCommission)}` : ''}${x.advances ? ` − vales ${money(x.advances)}` : ''}</td><td class="num"><b>${money(x.net)}</b></td><td><span class="badge ok">pago</span></td></tr>`).join('')}</tbody></table></div>` : ''}
       ${vales.length ? `<h3 class="section-title">${icon('wallet')} Vales e adiantamentos</h3>
-      <div class="card"><table class="tbl"><tbody>${vales.map((x) => `<tr><td class="nowrap">${fmtDate(x.date)}</td><td>${esc(app.proName(x.professionalId))}</td><td class="small muted">${esc(x.note || '')}</td><td class="num"><b>${money(x.amount)}</b></td><td>${x.closingId ? '<span class="badge">descontado</span>' : '<span class="badge warn">a descontar</span>'}</td><td class="right">${admin && !x.closingId ? `<button class="icon-btn sm" data-delvale="${x.id}" title="Excluir vale">${icon('trash', 15)}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      <div class="card table-wrap"><table class="tbl"><tbody>${vales.map((x) => `<tr><td class="nowrap">${fmtDate(x.date)}</td><td>${esc(app.proName(x.professionalId))}</td><td class="small muted">${esc(x.note || '')}</td><td class="num"><b>${money(x.amount)}</b></td><td>${x.closingId ? '<span class="badge">descontado</span>' : '<span class="badge warn">a descontar</span>'}</td><td class="right">${admin && !x.closingId ? `<button class="icon-btn sm" data-delvale="${x.id}" title="Excluir vale">${icon('trash', 15)}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
       <h3 class="section-title">${icon('clock')} Pagamentos realizados</h3>
-      <div class="card">${payouts.length ? `<table class="tbl"><tbody>${payouts.map((x) => `<tr><td class="nowrap">${fmtDate(new Date(x.paidAt).toISOString().slice(0, 10))}</td><td>${esc(app.proName(x.professionalId))}</td><td class="small muted">${fmtDate(x.from, { short: true })}–${fmtDate(x.to, { short: true })} · ${x.apptIds?.length || 0} atend. · ${PAY_METHODS[x.method] || ''}</td><td class="num"><b>${money(x.amount)}</b></td></tr>`).join('')}</tbody></table>` : empty('Nenhum pagamento registrado.', 'wallet')}</div>`;
+      <div class="card table-wrap">${payouts.length ? `<table class="tbl"><tbody>${payouts.map((x) => `<tr><td class="nowrap">${fmtDate(new Date(x.paidAt).toISOString().slice(0, 10))}</td><td>${esc(app.proName(x.professionalId))}</td><td class="small muted">${fmtDate(x.from, { short: true })}–${fmtDate(x.to, { short: true })} · ${x.apptIds?.length || 0} atend. · ${PAY_METHODS[x.method] || ''}</td><td class="num"><b>${money(x.amount)}</b></td></tr>`).join('')}</tbody></table>` : empty('Nenhum pagamento registrado.', 'wallet')}</div>`;
     el.querySelectorAll('[data-p]').forEach((b) => b.onclick = () => { setPreset(b.dataset.p); app.refresh(); });
     el.querySelector('#c-from').onchange = (e) => { st.from = e.target.value; st.preset = ''; app.refresh(); };
     el.querySelector('#c-to').onchange = (e) => { st.to = e.target.value; st.preset = ''; app.refresh(); };
@@ -135,9 +141,10 @@ function pay(app, r, isMonth) {
     const items = sortBy(open, 'date', 'start').map((a) => ({ id: a.id, date: a.date, start: a.start, client: a.clientName, service: a.serviceName, value: a.checkout?.commissionBase ?? a.checkout?.service ?? a.price, pct: a.commissionPct ?? 0, commission: a.commissionValue || 0, products: round2(sum(a.checkout?.products || [], (l) => l.price * l.qty)) }));
     const ops = [
       { op: 'set', path: 'payouts', id, data: { professionalId: r.p.id, from: st.from, to: st.to, amount: total, apptIds: open.map((a) => a.id), method, paidAt: Date.now(), by: S.user.uid, closingId } },
-      { op: 'set', path: 'closings', id: closingId, data: { professionalId: r.p.id, professionalName: r.p.name, month: st.from.slice(0, 7), from: st.from, to: st.to, count: open.length, services: round2(sum(items, (x) => x.value)), commission: r.open, productSales: r.prodSold, productPct: r.ppct, productCommission: r.prodComm, advances: r.valesSum, valeIds: r.vales.map((v) => v.id), adjustment: adj, adjustmentNote: m.$('#py-adjn').value.trim(), net: total, items, payoutId: id, method, paidAt: Date.now(), by: S.user.uid } },
+      { op: 'set', path: 'closings', id: closingId, data: { professionalId: r.p.id, professionalName: r.p.name, month: st.from.slice(0, 7), from: st.from, to: st.to, count: open.length, services: round2(sum(items, (x) => x.value)), commission: r.open, productSales: r.prodSold, productPct: r.ppct, productCommission: r.prodComm, advances: r.valesSum, valeIds: r.vales.map((v) => v.id), saleIds: r.sales.map((x) => x.id), adjustment: adj, adjustmentNote: m.$('#py-adjn').value.trim(), net: total, items, payoutId: id, method, paidAt: Date.now(), by: S.user.uid } },
       ...open.map((a) => ({ op: 'update', path: 'appointments', id: a.id, data: { payoutId: id } })),
       ...r.vales.map((v) => ({ op: 'update', path: 'payouts', id: v.id, data: { closingId } })),
+      ...r.sales.map((x) => ({ op: 'update', path: 'sales', id: x.id, data: { payoutId: id } })),
     ];
     if (total > 0) ops.push({ op: 'set', path: 'finance', id: `po_${id}`, data: { type: 'out', category: 'Comissões', description: `Comissão ${r.p.name} (${fmtDate(st.from, { short: true })}–${fmtDate(st.to, { short: true })})`, amount: total, date: today(), method, status: 'pago', payoutId: id, professionalId: r.p.id, createdAt: Date.now(), by: S.user.uid } });
     try {

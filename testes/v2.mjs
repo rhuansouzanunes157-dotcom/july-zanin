@@ -8,7 +8,7 @@ const page = await ctx.newPage();
 const errors = [];
 const watchErr = (p) => { p.on('console', (m) => { if (m.type() === 'error') errors.push(`[console] ${m.text()}`); }); p.on('pageerror', (e) => errors.push('[pageerror] ' + e.message)); };
 watchErr(page);
-const db = (p = page) => p.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v3')));
+const db = (p = page) => p.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v4')));
 const ok = (name, cond, info) => { console.log(cond ? 'OK  ' : 'FAIL', name, info !== undefined ? JSON.stringify(info) : ''); if (!cond) errors.push('FAIL ' + name); };
 const closeModals = async () => { await page.evaluate(() => document.querySelectorAll('.modal-wrap [data-close]').forEach((b) => b.click())); await page.waitForTimeout(300); };
 
@@ -90,7 +90,7 @@ const m = await ctx.newPage(); watchErr(m);
 await m.setViewportSize({ width: 390, height: 844 });
 await m.goto(base + '/agendar.html');
 await m.waitForSelector('[data-svc="s4"]');
-await m.click('[data-svc="s4"]');
+await m.click('[data-svc="s4"]'); await m.click('#bar [data-cta]');
 await m.waitForSelector('[data-pro]');
 ok('etapa de profissional aparece mesmo com uma só', (await m.$$('[data-pro]')).length === 1);
 await m.click('[data-pro]');
@@ -100,9 +100,11 @@ ok('botão lista de espera aparece', !!(await m.$('[data-wl]')));
 await m.click('[data-t]');
 await m.click('[data-cta] >> visible=true');
 await m.waitForSelector('.dep-box');
+await m.fill('[name=phone]', '11955554444'); await m.waitForTimeout(400);
 await m.fill('[name=name]', 'Cliente Sinal Teste');
-await m.fill('[name=phone]', '11955554444');
 await m.screenshot({ path: `${shots}/v2-b-dados.png`, fullPage: true });
+for (const b of await m.$$('#intake [data-v="nao"]')) await b.click();
+await m.check('#intake [name=iconsent]');
 await m.click('[data-cta2]');
 await m.waitForSelector('.pix-box svg', { timeout: 8000 });
 const code = await m.textContent('.pix-code code');
@@ -118,15 +120,18 @@ ok('pagamento confirma o horário', s.appointments[ap[0]].status === 'confirmado
 
 // 7) lista de espera pública
 await m.click('#again');
-await m.click('[data-svc="s13"]');
+await m.click('[data-svc="s13"]'); await m.click('#bar [data-cta]');
 await m.waitForSelector('[data-pro]'); await m.click('[data-pro]');
 await m.waitForSelector('[data-wl]', { timeout: 10000 });
 await m.click('[data-wl]');
 await m.waitForSelector('#wf');
+await m.fill('#wf [name=name]', 'Cliente Sinal Teste'); const wph = await m.$('#wf [name=phone]'); if (wph) await wph.fill('11955554444');
 await m.screenshot({ path: `${shots}/v2-b-espera.png`, fullPage: true });
 await m.click('#wgo');
-await m.waitForTimeout(800);
+await m.waitForSelector('text=Você está na lista', { timeout: 6000 }).catch(async () => { console.log('WLERR', await m.textContent('#err').catch(() => '?')); });
+await m.waitForFunction(() => Object.values(JSON.parse(localStorage.getItem('jz_demo_db_v4')).waitlist).some((w) => w.name === 'Cliente Sinal Teste'), null, { timeout: 5000 }).catch(() => {});
 s = await db(m);
+if (!Object.values(s.waitlist).some((w) => w.name === 'Cliente Sinal Teste')) console.log('WLDBG', (await m.textContent('body')).replace(/\s+/g, ' ').slice(0, 900));
 ok('entrou na lista de espera', Object.values(s.waitlist).some((w) => w.name === 'Cliente Sinal Teste' && w.origin === 'online' && w.serviceId === 's13'));
 
 // 8) ficha de anamnese pública

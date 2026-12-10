@@ -1,6 +1,7 @@
 // Regras financeiras centralizadas: ids determinísticos (sem duplicidade), estornos, sinal, conferência.
 // Tudo que mexe em dinheiro passa por aqui, para que painel, testes e robô sigam a mesma regra.
 import { S } from './app.js';
+import { stockLogOps } from './stock.js';
 import { round2, sum, today, money, esc, fmtDate, PAY_METHODS } from './util.js';
 
 // Ids fixos: o mesmo fato financeiro nunca gera dois lançamentos (clique duplo, dois aparelhos, robô + painel).
@@ -41,7 +42,7 @@ export async function apptEntries(apptId) {
 
 /** Situação do pagamento do atendimento a partir dos lançamentos (fonte da verdade = financeiro). */
 export function checkoutStatusFrom(entries) {
-  const rel = entries.filter((f) => f.type === 'in' && ['Atendimento', 'Venda de produto'].includes(f.category));
+  const rel = entries.filter((f) => f.type === 'in' && ['Atendimento', 'Venda de produto', 'Gorjeta'].includes(f.category));
   if (!rel.length) return 'pago';
   return rel.every((f) => f.status !== 'pendente') ? 'pago' : 'pendente';
 }
@@ -59,6 +60,7 @@ export async function reopenOps(a, { by } = {}) {
   const moves = a.checkout?.stock || legacyMoves(a);
   for (const [pid, q] of Object.entries(moves)) if (q) ops.push({ op: 'update', path: 'products', id: pid, data: { stock: S.db.INC(q) } });
   const now = Date.now();
+  ops.push(...stockLogOps(moves, 1, 'estorno', { ref: a.id, reason: `${a.serviceName} — ${a.clientName}`, now }));
   ops.push({ op: 'update', path: 'appointments', id: a.id, data: { status: 'confirmado', checkout: S.db.DELETE, commissionValue: S.db.DELETE, commissionPct: S.db.DELETE, completedAt: S.db.DELETE, reopenedAt: now, reopenedBy: by || null, updatedAt: now } });
   if (a.clientPhone) ops.push({ op: 'set', path: `clientIndex/${a.clientPhone}/bookings`, id: a.id, data: { status: 'confirmado' }, merge: true });
   return ops;
@@ -68,7 +70,7 @@ function legacyMoves(a) {
   const svc = S.services.find((s) => s.id === a.serviceId);
   if (!a.checkout) return out;
   for (const x of svc?.products || []) { const p = S.products.find((y) => y.id === x.productId); if (p && p.controls !== false) out[x.productId] = (out[x.productId] || 0) + Number(x.qty || 0); }
-  for (const l of a.checkout.products || []) { const p = S.products.find((y) => y.id === l.productId); if (p && p.controls !== false) out[l.productId] = (out[l.productId] || 0) + Number(l.qty || 0); }
+  for (const l of a.checkout.products || []) { const p = S.products.find((y) => y.id === l.productId); if (p && p.controls !== false) out[l.productId] = (out[l.productId] || 0) + Number(l.qty || 0) * (Number(p.size) || 1); }
   return out;
 }
 
@@ -90,6 +92,7 @@ export async function undoClosingOps(c) {
   const apptIds = pay?.apptIds || (c.items || []).map((x) => x.id);
   for (const id of apptIds) ops.push({ op: 'update', path: 'appointments', id, data: { payoutId: S.db.DELETE } });
   for (const v of c.valeIds || []) ops.push({ op: 'update', path: 'payouts', id: v, data: { closingId: null } });
+  for (const v of c.saleIds || []) ops.push({ op: 'update', path: 'sales', id: v, data: { payoutId: S.db.DELETE } });
   if (c.payoutId) {
     ops.push({ op: 'delete', path: 'payouts', id: c.payoutId });
     const fins = S.finance.filter((f) => f.payoutId === c.payoutId);
@@ -125,8 +128,8 @@ export function auditFinance() {
     if (a.status !== 'concluido' || !a.checkout) continue;
     const list = finByAppt.get(a.id) || [];
     if (!fin.length) break; // sem acesso ao financeiro
-    const got = round2(sum(list.filter((f) => f.type === 'in' && ['Atendimento', 'Venda de produto'].includes(f.category)), (f) => f.amount));
-    const exp = round2(Math.max(0, (a.checkout.total || 0) - (a.checkout.deposit || 0)));
+    const got = round2(sum(list.filter((f) => f.type === 'in' && ['Atendimento', 'Venda de produto', 'Gorjeta'].includes(f.category)), (f) => f.amount));
+    const exp = round2(Math.max(0, (a.checkout.total || 0) - (a.checkout.deposit || 0)) + (Number(a.checkout.tip) || 0));
     if (Math.abs(got - exp) > 0.009 && a.date >= S.since) mismatch.push({ apptId: a.id, label: `${a.clientName} · ${fmtDate(a.date, { short: true })} · esperado ${money(exp)}, lançado ${money(got)}`, value: round2(exp - got) });
     const st = checkoutStatusFrom(list);
     if (list.length && st !== (a.checkout.paidStatus || 'pago')) mismatch.push({ apptId: a.id, label: `${a.clientName} · ${fmtDate(a.date, { short: true })} · atendimento diz "${a.checkout.paidStatus}", financeiro diz "${st}"`, value: 0 });
@@ -156,7 +159,7 @@ export { esc };
 
 /** Mudar a situação (pago/pendente) de um lançamento e manter atendimento/pacote em sincronia. */
 export async function setEntryStatusOps(f, status, { method, now = Date.now() } = {}) {
-  const data = { status, updatedAt: now, ...(status === 'pago' ? { paidAt: now } : { paidAt: S.db.DELETE }), ...(method ? { method } : {}) };
+  const data = { status, updatedAt: now, ...(status === 'pago' ? { paidAt: now, paidBy: S.user?.uid || null, date: today() } : { paidAt: S.db.DELETE }), ...(method ? { method } : {}) };
   const ops = [{ op: 'update', path: 'finance', id: f.id, data }];
   if (f.apptId && ['Atendimento', 'Venda de produto'].includes(f.category)) {
     const entries = (await apptEntries(f.apptId)).map((x) => x.id === f.id ? { ...x, status } : x);

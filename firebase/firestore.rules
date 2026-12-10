@@ -34,6 +34,16 @@ service cloud.firestore {
     function isName(v) { return v is string && v.size() >= 3 && v.size() <= 80; }
 
     // ----- sinal via Pix (agendamento online) -----
+    function hm(t) { return int(t.split(':')[0]) * 60 + int(t.split(':')[1]); }
+    function dayOf(d) { return timestamp.date(int(d.split('-')[0]), int(d.split('-')[1]), int(d.split('-')[2])); }
+    // profissional ativa, sem folga/feriado nesse dia e com o dia da semana ligado
+    function proWorks(pid, d) {
+      let p = get(path('professionals', pid)).data;
+      let dh = p.get('dateHours', {}).get(d, {});
+      let wd = string(dayOf(d).dayOfWeek() % 7);
+      return p.get('active', true) == true && dh.get('on', true) != false
+        && (dh.get('on', false) == true || p.get('hours', {}).get(wd, {}).get('on', true) != false);
+    }
     function svcOf(id) { return get(path('services', id)).data; }
     function depCfg() { return get(path('settings', 'salon')).data.get('deposit', {}); }
     function depRequired(s) {
@@ -104,6 +114,21 @@ service cloud.firestore {
       allow read: if true;
       allow create, delete: if can('catalog');
       allow update: if can('catalog') || (can('team') && changedOnly(['professionalIds']));
+    }
+    // listas do salão: etiquetas, categorias e fornecedores
+    match /lists/{id} {
+      function listCan(k) { return (k == 'tag' && can('clients')) || (k == 'svcCat' && can('catalog')) || ((k == 'inCat' || k == 'outCat' || k == 'supplier') && (can('finance') || can('stock'))) || can('settings'); }
+      function listOk(d) { return d.kind in ['tag', 'svcCat', 'inCat', 'outCat', 'supplier'] && d.name is string && d.name.size() > 0 && d.name.size() <= 40; }
+      allow read: if isUser();
+      allow create: if listCan(request.resource.data.kind) && listOk(request.resource.data);
+      allow update: if listCan(resource.data.kind) && listOk(request.resource.data) && request.resource.data.kind == resource.data.kind;
+      allow delete: if listCan(resource.data.kind);
+    }
+    // histórico do estoque: só acrescenta, ninguém apaga ou edita
+    match /stockLog/{id} {
+      allow read: if can('stock') || can('finance');
+      allow create: if (can('stock') || can('checkout')) && data().by == request.auth.uid && data().qty is number;
+      allow update, delete: if false;
     }
     match /products/{id} {
       allow read: if isUser();
@@ -182,8 +207,10 @@ service cloud.firestore {
       // cliente pela página pública: só cria agendamento online válido, com trava de horário no mesmo lote
       allow create: if !isUser()
         && onlyKeys(['clientId', 'clientName', 'clientPhone', 'clientBirthday', 'professionalId', 'professionalName', 'serviceId', 'serviceName',
-                     'date', 'start', 'end', 'duration', 'price', 'status', 'origin', 'notes', 'createdAt', 'notify', 'reminders', 'deposit'])
+                     'date', 'start', 'end', 'duration', 'price', 'status', 'origin', 'notes', 'createdAt', 'notify', 'reminders', 'deposit',
+                     'groupId', 'groupIndex', 'groupSize', 'groupLabel'])
         && data().origin == 'online'
+        && (!('groupId' in data()) || (data().groupId is string && data().groupId.size() <= 40 && data().groupIndex is int && data().groupIndex >= 0 && data().groupSize is int && data().groupSize >= 2 && data().groupSize <= 6 && data().groupIndex < data().groupSize && data().groupLabel is string && data().groupLabel.size() <= 200 && (data().groupIndex > 0 || data().groupId == id)))
         && ((depRequired(svcOf(data().serviceId)) && data().status == 'aguardando_sinal' && depositOk(data().deposit, svcOf(data().serviceId)))
             || (!depRequired(svcOf(data().serviceId)) && data().status in ['agendado', 'confirmado'] && !('deposit' in data())))
         && data().clientId == null
@@ -192,6 +219,10 @@ service cloud.firestore {
         && data().date is string && data().date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && data().start is string && data().start.matches('^[0-2][0-9]:[0-5][0-9]$')
         && data().end is string && data().end > data().start
+        && hm(data().end) - hm(data().start) == data().duration
+        && dayOf(data().date) > request.time - duration.value(1, 'd')
+        && dayOf(data().date) < request.time + duration.value(400, 'd')
+        && proWorks(data().professionalId, data().date)
         && data().notes is string && data().notes.size() <= 500
         && data().reminders.size() == 0
         && get(path('settings', 'salon')).data.get('publicBookingOn', true) == true
@@ -214,7 +245,9 @@ service cloud.firestore {
     // Travas de horário (vitrine pública: só profissional/data/hora — sem dados da cliente)
     match /publicSlots/{lockId} {
       allow read: if true;
-      allow write: if can('agendaEdit');
+      // trava nunca é sobrescrita: ou cria (se está livre) ou apaga (ao cancelar/remarcar)
+      allow create, delete: if can('agendaEdit');
+      allow update: if false;
       allow create: if !isUser()
         && onlyKeys(['professionalId', 'date', 'time', 'apptId', 'kind'])
         && data().kind == 'appt'
@@ -230,12 +263,27 @@ service cloud.firestore {
         && getAfter(path('appointments', resource.data.apptId)).data.status == 'cancelado';
     }
 
+    // "Meus horários": a cliente pede o link e o robô manda no WhatsApp dela (ninguém lê pela internet)
+    match /linkReq/{id} {
+      allow create: if !isUser() && onlyKeys(['phone', 'createdAt']) && isPhone(data().phone) && data().createdAt is int;
+      allow read, update, delete: if false;
+    }
+
+    // Perfil mínimo por telefone: só primeiro nome + inicial (página pública diz "Olá, Ana B.") e data da ficha
+    match /clientIndex/{phone} {
+      allow read: if true;
+      allow write: if can('clients') && (request.resource == null || request.resource.data.keys().hasOnly(['first', 'initial', 'anamnesisAt', 'updatedAt']));
+    }
+
     // Índice por telefone para a cliente ver/cancelar o que marcou (só quem sabe o número)
     match /clientIndex/{phone}/bookings/{apptId} {
-      allow read: if true;
+      // a cliente só abre o horário que conhece (id longo e aleatório, vem no link do WhatsApp);
+      // listar todos os horários de um número é só para a equipe
+      allow get: if true;
+      allow list: if isUser();
       allow write: if can('agendaEdit') || can('checkout');
       allow create: if !isUser()
-        && onlyKeys(['apptId', 'date', 'start', 'end', 'duration', 'professionalId', 'serviceName', 'professionalName', 'status', 'depositAmount', 'expiresAt', 'depositMode'])
+        && onlyKeys(['apptId', 'date', 'start', 'end', 'duration', 'professionalId', 'serviceName', 'professionalName', 'status', 'depositAmount', 'expiresAt', 'depositMode', 'groupId'])
         && data().apptId == apptId
         && !exists(path('appointments', apptId))
         && getAfter(path('appointments', apptId)).data.clientPhone == phone
@@ -253,11 +301,51 @@ service cloud.firestore {
     }
 
     // ---------------- dinheiro ----------------
+    // dia fechado no Caixa do dia: nada com essa data entra, muda ou sai (só a admin reabre o dia)
+    function dayOpen(d) { return !(d is string) || !exists(path('cashDays', d)) || get(path('cashDays', d)).data.closed != true; }
     match /finance/{id} {
-      allow read: if can('finance') || (can('checkout') && resource.data.status == 'pendente');
-      allow create: if can('finance') || (can('checkout') && data().type == 'in') || (can('clients') && data().category == 'Pacote');
-      allow update: if can('finance') || (can('checkout') && changedOnly(['status', 'method', 'paidAt']));
-      allow delete: if can('finance');
+      allow read: if can('finance') || (can('checkout') && (resource.data.status == 'pendente' || resource.data.get('by', '') == request.auth.uid));
+      allow create: if dayOpen(data().get('date', null)) && (can('finance') || (can('checkout') && data().type == 'in') || (can('clients') && data().category == 'Pacote'));
+      allow update: if dayOpen(resource.data.get('date', null)) && dayOpen(data().get('date', null))
+        && (can('finance') || (can('checkout') && changedOnly(['status', 'method', 'paidAt', 'paidBy', 'updatedAt', 'date'])));
+      allow delete: if can('finance') && dayOpen(resource.data.get('date', null));
+    }
+    // caixa de cada pessoa: ela abre, movimenta e fecha o dela; a admin (financeiro) confere
+    match /cash/{id} {
+      allow read: if can('finance') || (isUser() && resource.data.uid == request.auth.uid);
+      allow create: if can('finance') || (can('checkout') && data().uid == request.auth.uid && id == data().date + '_' + request.auth.uid
+        && data().status == 'aberto' && dayOpen(data().date));
+      allow update: if can('finance') || (can('checkout') && resource.data.uid == request.auth.uid && resource.data.status != 'conferido'
+        && data().status in ['aberto', 'fechado'] && data().uid == resource.data.uid && dayOpen(resource.data.date)
+        && changedOnly(['status', 'opening', 'counted', 'expected', 'diffTotal', 'note', 'closedAt', 'reopenedAt', 'name']));
+      allow delete: if false;
+    }
+    match /cashMoves/{id} {
+      allow read: if can('finance') || (isUser() && resource.data.uid == request.auth.uid);
+      allow create: if (can('finance') || can('checkout')) && data().uid == request.auth.uid && data().by == request.auth.uid
+        && data().amount is number && data().amount > 0 && data().kind in ['sangria', 'suprimento', 'entrega'] && dayOpen(data().date)
+        && get(path('cash', data().cashId)).data.uid == request.auth.uid && get(path('cash', data().cashId)).data.status == 'aberto';
+      allow update, delete: if can('finance');
+    }
+    // comprovantes de Pix (o robô grava; só quem cuida do financeiro confere e decide)
+    match /proofs/{id} {
+      allow read: if can('finance');
+      allow update: if can('finance') && data().status in ['aprovado', 'recusado', 'pendente'] && changedOnly(['status', 'rejectReason', 'decidedBy', 'decidedAt']);
+      allow create, delete: if false;
+      match /parts/{n} {
+        allow read: if can('finance');
+        allow write: if false;
+      }
+    }
+    match /cashDays/{id} {
+      allow read: if isUser();
+      allow write: if can('finance');
+    }
+    // venda de produto no balcão
+    match /sales/{id} {
+      allow read: if can('finance') || (can('checkout') && resource.data.by == request.auth.uid);
+      allow create: if (can('checkout') || can('finance') || can('stock')) && data().by == request.auth.uid && dayOpen(data().date);
+      allow update, delete: if can('finance');
     }
     match /waChats/{id} {
       // conversas do menu automático (o robô grava; a equipe só lê e devolve ao robô)

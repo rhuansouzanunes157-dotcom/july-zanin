@@ -1,3 +1,4 @@
+import { tagBadge } from './lists.js';
 // Ficha completa da cliente: resumo, anamnese, preferências, fotos antes/depois e histórico
 import { app, S } from './app.js';
 import {
@@ -52,7 +53,7 @@ export function openClient(id, tab = 'resumo') {
         <div class="grow">
           <h3 style="font-size:20px">${esc(c.name)}</h3>
           <div class="small muted">${c.phone ? esc(phoneFmt(c.phone)) : 'sem telefone'}${bk ? ` · ${icon('cake', 13)} ${bk.slice(3)}/${bk.slice(0, 2)}${ag != null ? ` (${ag} anos)` : ''}` : ''}${c.instagram ? ` · ${esc(c.instagram)}` : ''}</div>
-          <div class="tag-list mt-s">${(c.tags || []).map((t) => `<span class="badge pink">${esc(t)}</span>`).join('')}${c.waOptOut ? '<span class="badge">sem mensagens automáticas</span>' : ''}${c.anamnesis ? `<span class="badge ok">${icon('clipboard', 12)} anamnese ${fmtDate(new Date(c.anamnesis.updatedAt).toISOString().slice(0, 10), { short: true })}</span>` : '<span class="badge warn">sem anamnese</span>'}</div>
+          <div class="tag-list mt-s">${(c.tags || []).map((t) => tagBadge(t)).join('')}${c.waOptOut ? '<span class="badge">sem mensagens automáticas</span>' : ''}${c.anamnesis ? `<span class="badge ok">${icon('clipboard', 12)} anamnese ${fmtDate(new Date(c.anamnesis.updatedAt).toISOString().slice(0, 10), { short: true })}</span>` : '<span class="badge warn">sem anamnese</span>'}</div>
         </div>
       </div>
       ${alerts.length ? `<div class="alert err mt">${icon('alert')}<div>${alerts.map(esc).join('<br>')}</div></div>` : ''}
@@ -210,7 +211,7 @@ export function addPhotos(c, appt, onDone) {
       <label class="field"><span>Atendimento</span><select name="appt"><option value="">Sem atendimento (referência)</option>${(appt ? [appt, ...recent.filter((a) => a.id !== appt.id)] : recent).map((a) => `<option value="${a.id}" ${appt?.id === a.id ? 'selected' : ''}>${fmtDate(a.date, { short: true })} · ${esc(a.serviceName)}</option>`).join('')}</select></label>
       <div class="field"><span class="label">Tipo</span><div class="seg" id="ph-kind">${Object.entries(KINDS).map(([k, v], i) => `<button type="button" data-k="${k}" class="${i === 0 ? 'on' : ''}">${v}</button>`).join('')}</div></div>
       <label class="field"><span>Legenda (opcional)</span><input name="caption" maxlength="120"></label>
-      <label class="btn btn-soft btn-block" style="cursor:pointer">${icon('camera', 16)} Tirar foto ou escolher da galeria<input type="file" accept="image/*" multiple name="files" class="hidden"></label>
+      <label class="btn btn-soft btn-block" style="cursor:pointer">${icon('camera', 16)} Tirar foto ou escolher da galeria<input type="file" accept="image/*,.heic,.heif" multiple name="files" class="hidden"></label>
       <div id="ph-prev" class="ph-grid"></div></form>`,
     footer: `<button class="btn btn-ghost" data-close>Cancelar</button><button class="btn btn-primary" id="ph-ok">Salvar fotos</button>`,
   });
@@ -218,16 +219,22 @@ export function addPhotos(c, appt, onDone) {
   m.$$('#ph-kind [data-k]').forEach((b) => b.onclick = () => { kind = b.dataset.k; m.$$('#ph-kind [data-k]').forEach((x) => x.classList.toggle('on', x === b)); });
   const f = m.$('#phf');
   f.files.onchange = () => {
-    files = [...f.files.files].slice(0, 6);
-    m.$('#ph-prev').innerHTML = files.map((x) => `<div class="ph"><img src="${URL.createObjectURL(x)}" alt=""></div>`).join('');
+    files = [...files, ...f.files.files].slice(0, 10); f.files.value = '';
+    drawPrev();
+  };
+  const drawPrev = () => {
+    const box = m.$('#ph-prev');
+    box.innerHTML = files.map((x, i) => `<div class="ph ph-sel"><img src="${URL.createObjectURL(x)}" alt=""><button type="button" class="ph-rm" data-rm="${i}" aria-label="Tirar esta foto">${icon('x', 14)}</button></div>`).join('')
+      + (files.length ? `<p class="tiny muted" style="grid-column:1/-1">${files.length} foto(s). Cada uma é reduzida no celular antes de salvar (cerca de 200 KB).</p>` : '');
+    box.querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => { files.splice(Number(b.dataset.rm), 1); drawPrev(); });
   };
   m.$('#ph-ok').onclick = (e) => busy(e.currentTarget, async () => {
     if (!files.length) return toast('Escolha pelo menos uma foto.', 'err');
     const a = S.appts.find((x) => x.id === f.appt.value);
     try {
       for (const file of files) {
-        const full = await compressImage(file, S.demo ? { max: 720, quality: 0.6, maxBytes: 90000 } : { max: 1400, quality: 0.75, maxBytes: 700000 });
-        const thumb = await compressImage(file, { max: 260, quality: 0.6, maxBytes: 30000 });
+        const full = await compressImage(file, S.demo ? { max: 720, quality: 0.6, maxBytes: 90000 } : { max: 1600, quality: 0.78, maxBytes: 220000 });
+        const thumb = await compressImage(file, { max: 320, quality: 0.65, maxBytes: 25000 });
         const id = S.db.newId('photos');
         await S.db.batch([
           { op: 'set', path: `clients/${c.id}/photos`, id, data: { kind, thumb: thumb.data, w: full.w, h: full.h, caption: f.caption.value.trim(), apptId: a?.id || null, serviceName: a?.serviceName || '', date: a?.date || today(), professionalId: a?.professionalId || null, createdAt: Date.now(), by: S.user.uid } },
@@ -237,7 +244,7 @@ export function addPhotos(c, appt, onDone) {
       toast(files.length > 1 ? `${files.length} fotos salvas.` : 'Foto salva.'); m.close(); onDone?.();
     } catch (err) {
       console.error(err);
-      toast(/quota/i.test(err.message) ? 'Sem espaço no modo demonstração. Restaure os dados de exemplo.' : friendlyError(err), 'err', 5000);
+      toast(/quota/i.test(err.message) ? 'Sem espaço no modo demonstração. Restaure os dados de exemplo.' : /HEIC/.test(err.message) ? err.message : friendlyError(err), 'err', 8000);
     }
   });
 }

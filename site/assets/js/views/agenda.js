@@ -63,7 +63,7 @@ function rangeFor(pros, dates, appts) {
 export default {
   id: 'agenda', title: 'Agenda', short: 'Agenda', icon: 'calendar',
   perm: (app) => app.can('agendaAll') || !!S.myPro,
-  actions: (app) => `${app.can('agendaEdit') ? `<button class="btn btn-ghost hide-m" id="ag-block">${icon('lock')} Bloquear</button><button class="btn btn-primary" id="ag-new">${icon('plus')} <span class="hide-m">Agendar</span></button>` : ''}`,
+  actions: (app) => `${app.can('agendaEdit') ? `<button class="btn btn-ghost" id="ag-block" title="Bloquear horário" aria-label="Bloquear horário">${icon('lock')}<span class="hide-m"> Bloquear</span></button><button class="btn btn-primary" id="ag-new">${icon('plus')} <span class="hide-m">Agendar</span></button>` : ''}`,
   bindActions(el) {
     el.querySelector('#ag-new')?.addEventListener('click', () => openApptForm({ date: st.date }));
     el.querySelector('#ag-block')?.addEventListener('click', () => openBlockForm({ date: st.date }));

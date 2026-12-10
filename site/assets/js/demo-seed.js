@@ -19,7 +19,7 @@ export function seedDemo(db, auth) {
   const t = today();
 
   put('settings', 'salon', {
-    ...DEFAULT_SALON, phone: '5511987654321', address: 'Rua das Flores, 123 — Centro', instagram: '@julyzanin', googleReviewUrl: 'https://g.page/r/july-zanin-demo/review',
+    ...DEFAULT_SALON, phone: '554899350387', address: 'Rua das Flores, 123 — Centro', instagram: '@julyzanin', googleReviewUrl: 'https://g.page/r/july-zanin-demo/review', payFees: { pix: 0, debito: 1.39, credito: 3.19, creditoParc: 4.99, dinheiro: 0, outro: 0 }, commissionBase: 'bruto',
     deposit: { ...DEFAULT_SALON.deposit, mode: 'manual', type: 'percent', value: 30, minPrice: 150, holdMinutes: 30, pixKey: '11987654321', pixName: 'July Zanin Beauty', pixCity: 'Sao Paulo' },
     wa: { ...DEFAULT_SALON.wa, enabled: true, afterVisit: true, survey: true, returnReminder: true, birthday: true },
   });
@@ -59,19 +59,30 @@ export function seedDemo(db, auth) {
     ['s15', 'Penteado', 'Cabelo', 180, 60, ['p_july', 'p_bia']],
   ];
   const RETURN = { s1: 45, s3: 30, s5: 30, s7: 15, s8: 20, s9: 20, s10: 21, s11: 20, s12: 25, s13: 45, s6: 120 };
+  const INTAKE = { s3: ['alergia', 'gestante', 'quimica', 'couro'], s4: ['alergia', 'gestante', 'quimica', 'couro'], s6: ['alergia', 'gestante', 'quimica'], s13: ['alergia', 'cirurgia'] };
+  const MATS = {
+    s1: [{ productId: 'pr2', qty: 15 }], s3: [{ productId: 'pr1', qty: 60 }, { productId: 'pr2', qty: 20 }], s4: [{ productId: 'pr1', qty: 90 }, { productId: 'pr2', qty: 25 }],
+    s5: [{ productId: 'pr3', qty: 30 }, { productId: 'pr2', qty: 15 }], s7: [{ productId: 'pr4', qty: 0.5 }, { productId: 'pr7', qty: 10 }], s8: [{ productId: 'pr4', qty: 0.5 }, { productId: 'pr7', qty: 10 }],
+    s9: [{ productId: 'pr4', qty: 1 }, { productId: 'pr7', qty: 20 }], s12: [{ productId: 'pr6', qty: 0.5 }],
+  };
   services.forEach(([id, name, category, price, duration, professionalIds, priceFrom], i) => {
-    put('services', id, { name, category, price, duration, professionalIds, priceFrom: !!priceFrom, active: true, online: true, order: i, description: '', returnDays: RETURN[id] || 0, products: id === 's3' ? [{ productId: 'pr1', qty: 1 }] : id === 's5' ? [{ productId: 'pr3', qty: 1 }] : [] });
+    put('services', id, { name, category, price, duration, professionalIds, priceFrom: !!priceFrom, active: true, online: true, order: i, description: '', returnDays: RETURN[id] || 0, products: MATS[id] || [], ...(INTAKE[id] ? { intake: true, intakeFields: INTAKE[id] } : {}) });
   });
 
+  [['VIP', '#C99A2E'], ['Noiva', '#7C5CC4'], ['Cacheada', '#D6336C'], ['Indicação', '#2F9E73'], ['Sensibilidade no couro cabeludo', '#E8590C']].forEach(([name, color], i) => put('lists', `tag_${name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, { kind: 'tag', name, color, order: i }));
+  [['Distribuidora Bella Hair'], ['Imobiliária Centro'], ['Celesc'], ['Contabilidade Silva']].forEach(([name], i) => put('lists', `supplier_${i}`, { kind: 'supplier', name, order: i }));
+  // estoque fracionado: [id, nome, marca, embalagem, conteúdo, medida, embalagens, mínimo (embalagens), custo, venda]
   const products = [
-    ['pr1', 'Tintura 60g (tubo)', 'Profissional', 'un', 18, 6, 22, 0],
-    ['pr2', 'Shampoo pós-química 1L', 'Profissional', 'un', 4, 2, 65, 0],
-    ['pr3', 'Máscara hidratação (dose)', 'Profissional', 'dose', 25, 10, 8, 0],
-    ['pr4', 'Esmalte (unidade)', 'Variados', 'un', 42, 15, 6, 0],
-    ['pr5', 'Óleo reparador 60ml (revenda)', 'Revenda', 'un', 3, 4, 38, 89],
-    ['pr6', 'Henna sobrancelha', 'Profissional', 'un', 2, 2, 45, 0],
+    ['pr1', 'Tintura 7.0 louro médio', 'Profissional', 'tubo', 60, 'g', 18.5, 6, 22, 0],
+    ['pr2', 'Shampoo pós-química', 'Profissional', 'frasco', 1000, 'ml', 3.4, 2, 65, 0],
+    ['pr3', 'Máscara de hidratação', 'Profissional', 'pote', 500, 'g', 4.2, 2, 89, 0],
+    ['pr4', 'Esmalte (linha do salão)', 'Variados', 'frasco', 9, 'ml', 38.5, 12, 6, 0],
+    ['pr5', 'Óleo reparador 60 ml', 'Revenda', 'frasco', 1, 'un', 3, 4, 38, 89],
+    ['pr6', 'Henna para sobrancelha', 'Profissional', 'pote', 10, 'g', 1.6, 2, 45, 0],
+    ['pr7', 'Removedor de esmalte', 'Variados', 'frasco', 500, 'ml', 2.3, 1, 18, 0],
+    ['pr8', 'Leave-in termoprotetor', 'Revenda', 'frasco', 1, 'un', 7, 3, 42, 79],
   ];
-  products.forEach(([id, name, brand, unit, stock, minStock, cost, price]) => put('products', id, { name, brand, unit, stock, minStock, cost, price, controls: true, active: true, forSale: price > 0 }));
+  products.forEach(([id, name, brand, pack, size, measure, packs, minPk, cost, price]) => put('products', id, { name, brand, pack, size, measure, unit: measure, stock: Math.round(packs * size * 100) / 100, minStock: minPk * size, cost, price, controls: true, active: true, forSale: price > 0 }));
 
   const names = ['Mariana Alves', 'Fernanda Costa', 'Juliana Ribeiro', 'Camila Rocha', 'Patrícia Gomes', 'Larissa Martins', 'Beatriz Santos', 'Amanda Oliveira', 'Gabriela Pereira', 'Renata Carvalho', 'Letícia Araújo', 'Vanessa Dias', 'Aline Barbosa', 'Tatiane Moreira', 'Priscila Teixeira', 'Daniela Cardoso', 'Natália Freitas', 'Carolina Lopes', 'Isabela Nunes', 'Bruna Correia', 'Rafaela Mendes', 'Luana Castro', 'Sabrina Pinto', 'Débora Fernandes', 'Helena Duarte'];
   const clients = names.map((name, i) => {
@@ -79,13 +90,14 @@ export function seedDemo(db, auth) {
     const bm = String(1 + Math.floor(r() * 12)).padStart(2, '0');
     const bd = String(1 + Math.floor(r() * 28)).padStart(2, '0');
     const birthday = i === 3 ? `199${i % 10}-${t.slice(5, 10)}` : i === 7 ? `1988-${addDays(t, 3).slice(5, 10)}` : `19${80 + (i % 20)}-${bm}-${bd}`;
-    const c = { id: 'c' + (i + 1), name, phone, birthday, email: '', notes: '', tags: i % 6 === 0 ? ['VIP'] : [], createdAt: Date.now() - (90 - i) * 86400000, source: i % 3 ? 'online' : 'painel' };
+    const c = { id: 'c' + (i + 1), name, phone, birthday, email: '', notes: '', tags: [i % 6 === 0 && 'VIP', i % 7 === 3 && 'Cacheada', i % 9 === 4 && 'Noiva', i % 8 === 5 && 'Indicação'].filter(Boolean), createdAt: Date.now() - (90 - i) * 86400000, source: i % 3 ? 'online' : 'painel' };
     if (i % 3 !== 1) {
       const no = { v: 'nao' };
       c.anamnesis = { answers: { alergia: i === 2 ? { v: 'sim', d: 'Amônia — usar coloração sem amônia' } : no, gestante: i === 9 ? { v: 'sim', d: '5 meses' } : no, quimica: i % 4 === 0 ? { v: 'sim', d: 'Progressiva há 3 meses' } : no, couro: no, medic: no, unhas: no, cirurgia: no }, updatedAt: Date.now() - (40 - i) * 86400000, source: i % 2 ? 'online' : 'painel', signedName: name };
     }
     if (i < 6) c.prefs = [{ drink: 'Café sem açúcar', chat: 'Adora conversar', formula: '7.1 + 8.0 (1:1), ox 20 vol, 35 min' }, { drink: 'Água com gás', chat: 'Prefere silêncio, gosta de ler' }, { drink: 'Chá de camomila', hair: 'Cacheado 3B, comprimento médio', nails: 'Amendoada, nude' }, { chat: 'Tímida no começo', music: 'MPB baixinho' }, { drink: 'Cappuccino', nails: 'Quadrada curta, vermelho' }, { brows: 'Henna castanho médio' }][i];
     put('clients', c.id, { ...c, id: undefined });
+    if (c.phone) { const w = c.name.split(' '); put('clientIndex', c.phone, { first: w[0], initial: w[w.length - 1][0], anamnesisAt: c.anamnesis?.updatedAt || 0 }); }
     return c;
   });
 
@@ -125,11 +137,26 @@ export function seedDemo(db, auth) {
             status, origin: r() < 0.45 ? 'online' : 'painel', notes: '', createdAt: Date.now() - (30 - d) * 86400000,
           };
           if (status === 'concluido') {
-            const method = pick(['pix', 'pix', 'credito', 'debito', 'dinheiro']);
+            const method = pick(['pix', 'pix', 'pix', 'credito', 'credito', 'debito', 'dinheiro', 'dinheiro']);
             const pending = r() < 0.05;
-            a.checkout = { total: price, discount: 0, method, paidStatus: pending ? 'pendente' : 'pago', at: Date.now() };
-            a.commissionPct = commissionPct; a.commissionValue = round2(price * commissionPct / 100);
-            finance.push({ type: 'in', category: 'Atendimento', description: `${s.name} — ${c.name}`, amount: price, date, method, status: pending ? 'pendente' : 'pago', apptId: id, clientId: c.id, clientName: c.name, professionalId: p.id, createdAt: Date.now() });
+            // descontos com motivo, cortesias, crédito parcelado e pagamento dividido, como no Recebido de verdade
+            const roll = r();
+            const courtesy = !pending && roll < 0.02 ? pick(['Retoque (garantia)', 'Aniversário', 'Parceria / divulgação']) : null;
+            const discount = courtesy ? price : !pending && roll < 0.12 ? round2(price * pick([0.05, 0.1, 0.1, 0.15])) : 0;
+            const discountReason = discount && !courtesy ? pick(['Cliente fiel', 'Pacote / combo', 'Atraso do salão', 'Primeira visita', 'Aniversário']) : null;
+            const total = round2(price - discount);
+            const fees = { pix: 0, debito: 1.39, credito: 3.19, creditoParc: 4.99, dinheiro: 0, outro: 0 };
+            let payments = [];
+            if (!pending && total > 0) {
+              if (r() < 0.07 && total > 60) { const half = round2(Math.round(total / 2)); payments = [{ method: 'dinheiro', amount: half, installments: 1, fee: 0 }, { method: 'pix', amount: round2(total - half), installments: 1, fee: 0 }]; }
+              else { const inst = method === 'credito' && total >= 150 && r() < 0.5 ? pick([2, 3, 3, 4]) : 1; const pc = method === 'credito' && inst > 1 ? fees.creditoParc : fees[method] || 0; payments = [{ method, amount: total, installments: inst, fee: round2(total * pc / 100) }]; }
+            }
+            const fee = round2(payments.reduce((t, l) => t + l.fee, 0));
+            a.checkout = { total, service: total, discount, discountReason, courtesy, tip: 0, products: [], materialCost: round2(price * 0.07), method: payments[0]?.method || method, payments, fee, paidStatus: pending ? 'pendente' : 'pago', commissionBase: total, at: Date.now() + d * 86400000 };
+            a.commissionPct = commissionPct; a.commissionValue = round2(total * commissionPct / 100);
+            if (pending) finance.push({ type: 'in', category: 'Atendimento', description: `${s.name} — ${c.name}`, amount: total, date, method, status: 'pendente', apptId: id, clientId: c.id, clientName: c.name, professionalId: p.id, createdAt: Date.now() });
+            else payments.forEach((l) => finance.push({ ...(date === t ? { by: Number(id.slice(1)) % 2 ? 'u_recep' : 'u_july' } : {}), type: 'in', category: 'Atendimento', description: `${s.name} — ${c.name}`, amount: l.amount, date, method: l.method, ...(l.installments > 1 ? { installments: l.installments } : {}), status: 'pago', apptId: id, clientId: c.id, clientName: c.name, professionalId: p.id, createdAt: Date.now() }));
+            if (fee > 0) finance.push({ ...(date === t ? { by: Number(id.slice(1)) % 2 ? 'u_recep' : 'u_july' } : {}), type: 'out', category: 'Taxas de cartão', description: `Taxa da maquininha — ${c.name}`, amount: fee, date, method: 'outro', status: 'pago', apptId: id, createdAt: Date.now() });
             a.completedAt = Date.now() + d * 86400000;
             if (d >= -50 && r() < 0.38) {
               const score = pick([5, 5, 5, 5, 5, 4, 4, 4, 3]);
@@ -155,6 +182,12 @@ export function seedDemo(db, auth) {
   const hold = { clientId: 'c6', clientName: clients[5].name, clientPhone: clients[5].phone, professionalId: 'p_july', professionalName: 'July Zanin', serviceId: 's4', serviceName: 'Mechas / luzes', date: hd, start: '18:00', end: '21:00', duration: 180, price: 450, status: 'aguardando_sinal', origin: 'online', notes: '', createdAt: Date.now() - 5 * 60000, notify: true, reminders: { depReq: Date.now() - 4 * 60000 }, deposit: { amount: 135, status: 'pendente', mode: 'manual', expiresAt: Date.now() + 25 * 60000 } };
   put('appointments', 'a_hold', hold);
   ops.push(...lockCreateOps({ ...hold, id: 'a_hold' }, { overwrite: true }));
+  // a cliente mandou o comprovante do Pix pelo WhatsApp: fica esperando a July conferir
+  hold.deposit.proofId = 'pf_demo'; hold.deposit.proofAt = Date.now() - 2 * 60000;
+  const rcpt = `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="560" viewBox="0 0 360 560"><rect width="360" height="560" fill="#fff"/><rect width="360" height="90" fill="#7A2E8E"/><text x="24" y="54" font-family="Arial" font-size="24" font-weight="700" fill="#fff">Banco Exemplo</text><circle cx="180" cy="150" r="30" fill="#E7F6EC"/><path d="M166 150l10 10 20-20" stroke="#1E8E4E" stroke-width="5" fill="none"/><text x="180" y="215" text-anchor="middle" font-family="Arial" font-size="18" fill="#333">Pix enviado</text><text x="180" y="262" text-anchor="middle" font-family="Arial" font-size="34" font-weight="700" fill="#111">R$ 135,00</text><g font-family="Arial" font-size="14" fill="#555"><text x="24" y="320">Para</text><text x="336" y="320" text-anchor="end" fill="#111">July Zanin Beauty Studio</text><text x="24" y="352">Chave Pix</text><text x="336" y="352" text-anchor="end" fill="#111">salao@exemplo.com</text><text x="24" y="384">De</text><text x="336" y="384" text-anchor="end" fill="#111">${clients[5].name}</text><text x="24" y="416">Data</text><text x="336" y="416" text-anchor="end" fill="#111">${hd.split('-').reverse().join('/')} · agora</text><text x="24" y="448">ID</text><text x="336" y="448" text-anchor="end" fill="#111">E1234567820261210DEMO</text></g><text x="180" y="520" text-anchor="middle" font-family="Arial" font-size="12" fill="#999">Comprovante de demonstração</text></svg>`;
+  const b64 = typeof btoa === 'function' ? btoa(unescape(encodeURIComponent(rcpt))) : '';
+  put('proofs', 'pf_demo', { status: 'pendente', apptId: 'a_hold', apptIds: ['a_hold'], groupId: null, phone: hold.clientPhone, clientName: hold.clientName, clientId: 'c6', serviceName: hold.serviceName, professionalName: 'July Zanin', date: hd, start: '18:00', expected: 135, mime: 'image/svg+xml', caption: 'Segue o comprovante 😊', parts: 1, hasFile: !!b64, expiresAt: hold.deposit.expiresAt, createdAt: Date.now() - 2 * 60000 });
+  if (b64) put('proofs/pf_demo/parts', '0', { i: 0, data: b64 });
   put(`clientIndex/${hold.clientPhone}/bookings`, 'a_hold', { apptId: 'a_hold', date: hd, start: '18:00', end: '21:00', duration: 180, professionalId: 'p_july', serviceName: hold.serviceName, professionalName: 'July Zanin', status: 'aguardando_sinal', depositAmount: 135, expiresAt: hold.deposit.expiresAt, depositMode: 'manual' });
 
   // lista de espera
@@ -203,6 +236,18 @@ export function seedDemo(db, auth) {
     const d = addMonths(t.slice(0, 8) + '01', n - 3).slice(0, 8) + '12';
     put('finance', `demo_lav_${n}`, { type: 'out', category: 'Manutenção', description: `Cadeira de lavatório (${n}/6)`, supplier: 'Móveis Salão', amount: 315, date: d, method: 'credito', status: d < t ? 'pago' : 'pendente', part: n, parts: 6, group: 'demo_lav', createdAt: Date.now(), ...(d < t ? { paidAt: Date.now() } : {}) });
   });
+  // vendas de produto no balcão (últimos 30 dias)
+  const SALE_P = [['pr5', 'Óleo reparador 60 ml', 89, 38], ['pr8', 'Leave-in termoprotetor', 79, 42]];
+  const SELLERS = [['p_bia', 'Bia Lima'], ['p_ana', 'Ana Souza'], [null, '']];
+  for (let k = 0; k < 12; k++) {
+    const [pid, name, price, cost] = SALE_P[k % 2]; const qty = k % 5 === 0 ? 2 : 1; const date = addDays(t, -((k * 7) % 29) - 1);
+    const [sid, sname] = SELLERS[k % 3]; const total = price * qty; const method = ['pix', 'credito', 'dinheiro', 'debito'][k % 4];
+    const fee = round2(total * ({ pix: 0, credito: 3.19, dinheiro: 0, debito: 1.39 })[method] / 100);
+    const cl = clients[(k * 5) % clients.length];
+    put('sales', `vd${k}`, { date, clientId: cl.id, clientName: cl.name, sellerId: sid, sellerName: sname, lines: [{ productId: pid, name, price, cost, qty }], discount: 0, total, cost: cost * qty, payments: [{ method, amount: total, installments: 1, fee }], fee, stock: { [pid]: qty }, createdAt: Date.now() - k * 86400000, by: 'u_july' });
+    put('finance', `vd_vd${k}`, { type: 'in', category: 'Venda de produto', description: `${name} ×${qty} — ${cl.name}`, amount: total, date, method, status: 'pago', saleId: `vd${k}`, clientId: cl.id, clientName: cl.name, professionalId: sid, createdAt: Date.now(), by: 'u_july' });
+    if (fee) put('finance', `vd_vd${k}_taxa`, { type: 'out', category: 'Taxas de cartão', description: 'Taxa da maquininha — venda de produto', amount: fee, date, method: 'outro', status: 'pago', saleId: `vd${k}`, createdAt: Date.now(), by: 'u_july' });
+  }
   finance.forEach((f, i) => put('finance', 'f' + (i + 1), f));
 
   put('packages', 'pk1', { clientId: 'c2', clientName: 'Fernanda Costa', clientPhone: clients[1].phone, serviceId: 's5', serviceName: 'Hidratação profunda', sessions: 4, price: 380, paidStatus: 'pago', validUntil: addDays(t, 90), createdAt: Date.now() - 10 * 86400000, notes: '' });

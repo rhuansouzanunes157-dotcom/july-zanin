@@ -1,11 +1,15 @@
 // Fluxos principais: agendamento, detalhes, finalizar (checkout), cliente, bloqueio
+import { tagPicker } from './lists.js';
+import { paymentEditor, allocate, methodsText, receiptText, canDiscount, DISCOUNT_REASONS, COURTESY_REASONS } from './checkout.js';
+import { serviceMaterials, stockMoves, unitCost, fmtStock, psize, fractional, MEASURES, pmeasure, stockLogOps, goesNegative } from './stock.js';
 import { app, S } from './app.js';
+import { ensureOpen, dayClosed } from './cash.js';
 import {
   esc, money, parseMoney, round2, phoneKey, phoneFmt, phoneValid, maskPhoneInput, waLink, today, fmtDate, fmtDateRel, toMin, toHHMM,
-  STATUS, PAY_METHODS, norm, firstName, renderTemplate, apptVars, birthdayKey, age, sortBy, sum, fmtDateTime, DOW,
+  STATUS, PAY_METHODS, addDays, norm, firstName, renderTemplate, apptVars, birthdayKey, age, sortBy, sum, fmtDateTime, DOW,
 } from './util.js';
 import { icon, modal, toast, confirmDialog, busy, avatar, formData, empty } from './ui.js';
-import { hoursFor, lockCreateOps, lockDeleteOps, lockTimes, freeStarts, overlaps, roundDuration } from './schedule.js';
+import { hoursFor, lockCreateOps, lockDeleteOps, lockTimes, lockIdsFor, freeStarts, overlaps, roundDuration } from './schedule.js';
 import { friendlyError } from './data.js';
 import { openClient, clientAlerts, addPhotos } from './ficha.js';
 import { FID, sinalEntry, depositPaid, depositHeld, depositNeedsDecision, depositLate, reopenOps, resolveDepositOps, apptEntries, checkoutStatusFrom } from './ledger.js';
@@ -130,14 +134,17 @@ export function openApptForm(pre = {}) {
     if (!start) { w.innerHTML = ''; return; }
     const msgs = [];
     const ov = overlaps(S.appts, { professionalId: pid, date, start, duration: dur, ignoreId: editing?.id });
-    if (ov.length) msgs.push(`Conflito com ${ov.map((o) => `<b>${esc(o.clientName)}</b> (${o.start}–${o.end})`).join(', ')}. Será salvo como encaixe.`);
+    if (ov.length) msgs.push(`Horário ocupado: ${ov.map((o) => `<b>${esc(o.clientName)}</b> (${o.start}–${o.end})`).join(', ')}.`);
     const h = hoursFor(app.pro(pid), date, S.salon);
     if (!h.on) msgs.push(`${esc(app.proName(pid))} não atende neste dia (${esc(h.reason || 'folga')}).`);
     else if (toMin(start) < toMin(h.start) || toMin(start) + dur > toMin(h.end)) msgs.push('Fora do horário de expediente.');
     const blk = S.blocks.find((b) => b.professionalId === pid && b.date === date && toMin(start) < toMin(b.end) && toMin(start) + dur > toMin(b.start));
     if (blk) msgs.push(`Horário bloqueado: ${esc(blk.reason || 'bloqueio')} (${blk.start}–${blk.end}).`);
-    if (date < today() && !editing) msgs.push('Data no passado.');
-    w.innerHTML = msgs.length ? `<div class="alert warn">${icon('alert')}<div>${msgs.join('<br>')}</div></div>` : '';
+    const past = date < today() && !editing ? '<div class="small muted mt-s">Data no passado (lançamento retroativo).</div>' : '';
+    const fit = !!m.$('#af-fit')?.checked;
+    w.innerHTML = msgs.length ? `<div class="alert ${fit ? 'warn' : 'err'}">${icon('alert')}<div>${msgs.join('<br>')}<br><b>${fit ? 'Vai salvar como encaixe.' : 'Escolha um horário livre acima.'}</b>${app.can('agendaAll') ? `<label class="check mt-s"><input type="checkbox" id="af-fit" ${fit ? 'checked' : ''}> Encaixe: atender mesmo assim (ex.: enquanto a tinta age)</label>` : ''}</div></div>` : past;
+    m.$('#af-fit')?.addEventListener('change', checkConflicts);
+    return msgs;
   };
 
   // autocomplete de cliente
@@ -197,6 +204,19 @@ export function openApptForm(pre = {}) {
     const pro = app.pro(d.professionalId);
     const id = editing?.id || S.db.newId('appointments');
     const ops = [];
+    // horário ocupado? confere na agenda e nas travas do banco (pega agendamentos que este aparelho ainda não viu)
+    const fit = !!m.$('#af-fit')?.checked;
+    const willBeActive = !editing || ACTIVE({ status: d.status || editing.status });
+    const want = lockIdsFor(pro.id, d.date, d.start, duration);
+    const locksNow = willBeActive ? await fetchLocks(pro.id, d.date).catch(() => []) : [];
+    const taken = locksNow.filter((l) => want.includes(l.id) && l.apptId !== id);
+    const problems = willBeActive ? checkConflicts() : [];
+    if (willBeActive && taken.length && !problems.length) problems.push('horário ocupado');
+    if (problems.length && !fit) { checkConflicts(); if (taken.length && !m.$('#af-warn').textContent.trim()) m.$('#af-warn').innerHTML = `<div class="alert err">${icon('alert')}<div>Este horário acabou de ser ocupado (${taken.map((l) => l.time).join(', ')}). Escolha outro.</div></div>`; refreshSlots(); return toast('Horário ocupado ou fora do expediente. Escolha um horário livre.', 'err', 4500); }
+    const takenIds = new Set(taken.map((l) => l.id));
+    const ownIds = new Set(locksNow.filter((l) => l.apptId === id).map((l) => l.id));
+    // trava só o que está livre (create falha se outra pessoa pegou no mesmo instante); encaixe não rouba a trava de ninguém
+    const lockOps = (ap) => lockCreateOps(ap).filter((o) => !takenIds.has(o.id) && !ownIds.has(o.id));
     // cliente
     if (!clientId && phone) { const ex = S.clients.find((c) => c.phone === phone); if (ex) clientId = ex.id; }
     if (!clientId && app.can('clients')) {
@@ -217,9 +237,11 @@ export function openApptForm(pre = {}) {
       const moved = editing.date !== appt.date || editing.start !== appt.start || editing.duration !== appt.duration || editing.professionalId !== appt.professionalId;
       if (moved || (ACTIVE(editing) && !ACTIVE(appt))) {
         const locks = await fetchLocks(editing.professionalId, editing.date);
-        ops.push(...lockDeleteOps(editing, locks));
+        const keep = ACTIVE(appt) ? new Set(want) : new Set();
+        ops.push(...lockDeleteOps(editing, locks).filter((o) => !keep.has(o.id)));
+        if (!keep.size) ownIds.clear();
       }
-      if (ACTIVE(appt) && (moved || !ACTIVE(editing))) ops.push(...lockCreateOps({ ...appt, id }, { overwrite: true }));
+      if (ACTIVE(appt) && (moved || !ACTIVE(editing))) ops.push(...lockOps({ ...appt, id }));
       if (moved) { appt.reminders = {}; appt.rescheduledAt = Date.now(); }
       if (appt.status === 'cancelado' && editing.status !== 'cancelado') Object.assign(appt, { cancelledAt: Date.now(), cancelledBy: 'salao' });
       ops.push({ op: 'update', path: 'appointments', id, data: appt });
@@ -232,8 +254,9 @@ export function openApptForm(pre = {}) {
         appt.status = 'confirmado';
         ops.push({ op: 'update', path: 'appointments', id: carry.fromId, data: { 'deposit.resolution': 'transferido', 'deposit.transferredTo': id, 'deposit.resolvedAt': Date.now(), 'deposit.resolvedBy': S.user.uid } });
       }
+      if (fit && problems.length) appt.fit = true;
       ops.push({ op: 'set', path: 'appointments', id, data: appt });
-      ops.push(...lockCreateOps({ ...appt, id }, { overwrite: true }));
+      ops.push(...lockOps({ ...appt, id }));
     }
     const io = indexOp({ ...appt, id }); if (io) ops.push(io);
     if (pre.waitlistId && !editing) ops.push({ op: 'update', path: 'waitlist', id: pre.waitlistId, data: { status: 'agendada', closedAt: Date.now(), apptId: id } });
@@ -241,7 +264,10 @@ export function openApptForm(pre = {}) {
       await S.db.batch(ops);
       toast(editing ? 'Agendamento atualizado.' : 'Agendamento criado.');
       m.close();
-    } catch (e) { toast(friendlyError(e), 'err'); }
+    } catch (e) {
+      if (e.code === 'permission-denied' && ops.some((o) => o.op === 'create')) { refreshSlots(); return toast('Alguém acabou de marcar esse horário. Escolha outro.', 'err', 5000); }
+      toast(friendlyError(e), 'err');
+    }
   });
 }
 
@@ -288,6 +314,7 @@ export function openAppt(id) {
       ${a.status === 'cancelado' ? `<div class="small muted mt-s">Cancelado ${a.cancelledBy === 'cliente' ? 'pela cliente' : 'pelo salão'}${a.cancelReason ? ` — ${esc(a.cancelReason)}` : ''}${a.cancelledAt ? ` em ${fmtDateTime(a.cancelledAt)}` : ''}</div>` : ''}
       <div class="ap-actions">
         ${a.status === 'aguardando_sinal' && app.can('checkout') ? `<button class="btn btn-ok btn-sm" data-act="sinal">${icon('pix', 16)} Sinal recebido</button>` : ''}
+        ${a.deposit?.proofId && app.can('finance') && S.proofs.some((p) => p.id === a.deposit.proofId) ? `<button class="btn btn-soft btn-sm" data-act="comprovante">${icon('image', 16)} Ver comprovante</button>` : ''}
         ${isActive && canEdit && a.status === 'agendado' ? `<button class="btn btn-soft btn-sm" data-act="confirmar">${icon('check', 16)} Confirmar</button>` : ''}
         ${isActive && canEdit && a.status !== 'atendimento' && a.date === today() ? `<button class="btn btn-soft btn-sm" data-act="chegou">${icon('user', 16)} Cliente chegou</button>` : ''}
         ${isActive && canCheckout ? `<button class="btn btn-ok btn-sm" data-act="concluir">${icon('dollar', 16)} Finalizar e receber</button>` : ''}
@@ -312,6 +339,7 @@ export function openAppt(id) {
     try {
       if (name === 'confirmar') { await setStatus(a, 'confirmado'); toast('Confirmado.'); m.close(); }
       else if (name === 'sinal') { await confirmDeposit(a); m.close(); }
+      else if (name === 'comprovante') { m.close(); const { openProofs } = await import('./proofs.js'); openProofs(app, a.deposit.proofId); }
       else if (name === 'fotos') { m.close(); addPhotos(c, a, () => openClient(c.id, 'fotos')); }
       else if (name === 'chegou') { await setStatus(a, 'atendimento'); toast('Em atendimento.'); m.close(); }
       else if (name === 'concluir') { m.close(); openCheckout(a.id); }
@@ -349,17 +377,22 @@ export function openAppt(id) {
 }
 
 export async function confirmDeposit(a, { silent = false } = {}) {
-  const dep = a.deposit || {};
-  if (!silent && !(await confirmDialog({ title: 'Confirmar sinal', text: `Confirma que o Pix de <b>${money(dep.amount)}</b> de ${esc(a.clientName)} caiu na conta? O horário fica confirmado.`, ok: 'Sinal recebido' }))) return false;
+  // agendamento com vários serviços: o sinal é um só (a soma) e confirma todos juntos
+  const group = a.groupId ? S.appts.filter((x) => x.groupId === a.groupId && x.status === 'aguardando_sinal') : [a];
+  if (!group.some((x) => x.id === a.id)) group.unshift(a);
+  const total = group.reduce((t, x) => t + (Number(x.deposit?.amount) || 0), 0);
+  if (!silent && !(await confirmDialog({ title: 'Confirmar sinal', text: `Confirma que o Pix de <b>${money(total)}</b> de ${esc(a.clientName)} caiu na conta? ${group.length > 1 ? `Os ${group.length} serviços ficam confirmados.` : 'O horário fica confirmado.'}`, ok: 'Sinal recebido' }))) return false;
   const now = Date.now();
-  const fresh = await S.db.get('appointments', a.id).catch(() => null);
-  if (fresh && depositPaid(fresh)) { if (!silent) toast('Este sinal já estava registrado.'); return true; }
-  if (fresh && fresh.status !== 'aguardando_sinal') { toast('Este horário não está mais aguardando sinal (foi cancelado ou expirou). Use "Reagendar".', 'err', 5000); return false; }
-  const ops = [
-    { op: 'update', path: 'appointments', id: a.id, data: { status: 'confirmado', 'deposit.status': 'pago', 'deposit.paidAt': now, 'deposit.method': 'pix', 'deposit.confirmedBy': S.user.uid, updatedAt: now } },
-    sinalEntry(a, { by: S.user.uid, now }),
-  ];
-  if (a.clientPhone) ops.push({ op: 'set', path: `clientIndex/${a.clientPhone}/bookings`, id: a.id, data: { status: 'confirmado' }, merge: true });
+  const ops = [];
+  for (const x of group) {
+    const fresh = await S.db.get('appointments', x.id).catch(() => null);
+    if (fresh && depositPaid(fresh)) continue;
+    if (fresh && fresh.status !== 'aguardando_sinal') { if (x.id === a.id) { toast('Este horário não está mais aguardando sinal (foi cancelado ou expirou). Use "Reagendar".', 'err', 5000); return false; } continue; }
+    ops.push({ op: 'update', path: 'appointments', id: x.id, data: { status: 'confirmado', 'deposit.status': 'pago', 'deposit.paidAt': now, 'deposit.method': 'pix', 'deposit.confirmedBy': S.user.uid, updatedAt: now } });
+    if (Number(x.deposit?.amount) > 0) ops.push(sinalEntry(x, { by: S.user.uid, now }));
+    if (x.clientPhone) ops.push({ op: 'set', path: `clientIndex/${x.clientPhone}/bookings`, id: x.id, data: { status: 'confirmado' }, merge: true });
+  }
+  if (!ops.length) { if (!silent) toast('Este sinal já estava registrado.'); return true; }
   await S.db.batch(ops);
   if (!silent) toast('Sinal registrado. Horário confirmado!');
   return true;
@@ -442,48 +475,82 @@ export function openCheckout(id) {
   const pkg = a.packageId ? S.packages.find((p) => p.id === a.packageId) : null;
   const pct = app.commissionFor(a.professionalId, a.serviceId);
   const forSale = S.products.filter((p) => p.active !== false && p.forSale);
+  const usable = S.products.filter((p) => p.active !== false && p.controls !== false);
   const lines = []; // produtos vendidos
+  const mats = serviceMaterials(svc).map((x) => ({ productId: x.productId, qty: x.qty })); // material usado (ml, g...)
   const depPaid = depositHeld(a);
   const pkgUnit = pkg ? round2((Number(pkg.price) || 0) / Math.max(1, Number(pkg.sessions) || 1)) : 0;
+  const okDisc = canDiscount();
+  const group = a.groupId ? sortBy(S.appts.filter((x) => x.groupId === a.groupId && x.id !== a.id && !x.checkout && OPEN.includes(x.status)), 'start') : [];
   const m = modal({
-    title: 'Finalizar atendimento', size: 'md',
+    title: 'Finalizar e receber', size: 'md', cls: 'co-modal',
     body: `
       <div class="ap-head" style="margin-bottom:10px">${avatar(a.clientName, app.proColor(a.professionalId), 44)}
         <div class="grow"><b>${esc(a.clientName)}</b><div class="small muted">${esc(a.serviceName)} · ${esc(a.professionalName)} · ${fmtDateRel(a.date)} ${a.start}</div></div></div>
       <form id="co" class="stack">
         ${pkg ? `<div class="alert pink">${icon('gift')} Sessão do pacote de ${esc(pkg.serviceName)}: já paga no pacote. A comissão é calculada sobre ${money(pkgUnit)} por sessão.</div>` : ''}
         ${a.status === 'concluido' ? `<div class="alert warn">${icon('info')} Atendimento já concluído pela profissional. Registre aqui o que a cliente pagou.</div>` : ''}
-        ${depPaid ? `<div class="alert ok">${icon('pix')} Sinal de ${money(depPaid)} já pago — descontado do total.</div>` : ''}
-        <div class="grid2">
-          <label class="field"><span>Valor do serviço</span><input name="price" inputmode="decimal" value="${String(pkg ? 0 : a.price ?? svc?.price ?? 0).replace('.', ',')}"></label>
-          <label class="field"><span>Desconto</span><input name="discount" inputmode="decimal" value="0"></label>
+        ${group.length ? `<div class="alert">${icon('calendar')}<div>Ela também tem ${group.map((g) => `<b>${esc(g.serviceName)}</b> (${g.start}, ${esc(firstName(g.professionalName))})`).join(', ')} hoje. Finalize cada serviço com a profissional que fez, para a comissão sair certa.</div></div>` : ''}
+        <div class="co-sec"><div class="co-h">${icon('scissors', 16)} Serviço</div>
+          <div class="grid2">
+            <label class="field"><span>Valor do serviço</span><input name="price" inputmode="decimal" value="${String(pkg ? 0 : a.price ?? svc?.price ?? 0).replace('.', ',')}" ${pkg ? 'readonly' : ''}></label>
+            <div class="field"><span>Desconto</span><div class="disc-in"><input name="discount" inputmode="decimal" value="0" ${okDisc ? '' : 'disabled'}><div class="seg mini" id="co-dt"><label><input type="radio" name="dtype" value="rs" checked><span>R$</span></label><label><input type="radio" name="dtype" value="pct"><span>%</span></label></div></div></div>
+          </div>
+          <div class="grid2" id="co-dr" hidden><label class="field"><span>Motivo do desconto</span><select name="dreason">${DISCOUNT_REASONS.map((r) => `<option>${r}</option>`).join('')}</select></label><div></div></div>
+          ${okDisc && !pkg ? `<label class="check"><input type="checkbox" name="courtesy" id="co-cort"> Cortesia (não cobrar este serviço)</label>
+          <label class="field" id="co-cr" hidden><span>Motivo da cortesia</span><select name="creason">${COURTESY_REASONS.map((r) => `<option>${r}</option>`).join('')}</select></label>` : ''}
+          ${!okDisc ? '<p class="tiny muted">Desconto e cortesia só com autorização da administradora.</p>' : ''}
         </div>
-        ${forSale.length ? `<div><div class="label">Produtos vendidos</div><div id="co-lines" class="stack" style="gap:6px;margin-top:6px"></div>
-          <div class="row mt-s"><select id="co-prod" class="grow"><option value="">Adicionar produto…</option>${forSale.map((p) => `<option value="${p.id}">${esc(p.name)} — ${money(p.price)} (${p.stock ?? 0} em estoque)</option>`).join('')}</select></div></div>` : ''}
-        <div class="grid2">
-          <label class="field"><span>Forma de pagamento</span><select name="method">${Object.entries(PAY_METHODS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
-          <label class="field"><span>Situação</span><select name="paidStatus"><option value="pago">Pago agora</option><option value="pendente">Fica pendente (a receber)</option></select></label>
-        </div>
-        <div class="card card-pad" style="background:var(--surface-2)">
-          <div class="row between"><span>Total a receber</span><b id="co-total" style="font-size:22px"></b></div>
-          <div class="row between small muted mt-s"><span>Comissão de ${esc(firstName(a.professionalName))} (${pct}%)</span><span id="co-comm"></span></div>
+        ${usable.length ? `<div class="co-sec"><div class="co-h">${icon('box', 16)} Material usado <span class="tiny muted">(sai do estoque)</span></div><div id="co-mats" class="stack" style="gap:6px"></div>
+          <div class="row mt-s"><select id="co-mat" class="grow"><option value="">+ Outro material usado…</option>${usable.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div></div>` : ''}
+        ${forSale.length ? `<div class="co-sec"><div class="co-h">${icon('tag', 16)} Produtos vendidos</div><div id="co-lines" class="stack" style="gap:6px"></div>
+          <div class="row mt-s"><select id="co-prod" class="grow"><option value="">+ Adicionar produto…</option>${forSale.map((p) => `<option value="${p.id}" ${p.controls !== false && Number(p.stock) < psize(p) ? 'disabled' : ''}>${esc(p.name)} — ${money(p.price)}${p.controls !== false ? ` (${fmtStock(p)})` : ''}</option>`).join('')}</select></div></div>` : ''}
+        <div class="grid2"><label class="field"><span>Gorjeta <i class="muted">(vai para ${esc(firstName(a.professionalName))})</i></span><input name="tip" inputmode="decimal" value="0"></label>
+          <label class="field"><span>Situação</span><select name="paidStatus"><option value="pago">Pago agora</option><option value="pendente">Fica pendente (a receber)</option></select></label></div>
+        <div class="co-sum card card-pad">
+          <div class="row between small"><span>Serviço</span><span id="s-svc"></span></div>
+          <div class="row between small" id="s-disc-r"><span>Desconto</span><span id="s-disc"></span></div>
+          <div class="row between small" id="s-prod-r"><span>Produtos</span><span id="s-prod"></span></div>
+          <div class="row between small" id="s-tip-r"><span>Gorjeta</span><span id="s-tip"></span></div>
+          ${depPaid ? `<div class="row between small"><span>${icon('pix', 13)} Sinal já pago</span><span>− ${money(depPaid)}</span></div>` : ''}
+          <div class="row between co-total"><span>Total a receber</span><b id="co-total"></b></div>
+          <div class="row between tiny muted"><span>Comissão de ${esc(firstName(a.professionalName))} (${pct}%${S.salon.commissionBase === 'liquido' ? ', sobre o líquido' : ''})</span><span id="co-comm"></span></div>
+          <div class="row between tiny muted" id="s-mat-r"><span>Custo do material</span><span id="s-mat"></span></div>
           <div id="co-exc" class="small mt-s" style="color:var(--err)"></div>
         </div>
-        ${(svc?.products || []).length ? `<p class="small muted">${icon('box', 14)} Baixa automática no estoque: ${svc.products.map((x) => `${esc(S.products.find((p) => p.id === x.productId)?.name || '?')} ×${x.qty}`).join(', ')}</p>` : ''}
+        <div class="co-sec" id="co-pay-sec"><div class="co-h">${icon('wallet', 16)} Como ela pagou</div><div id="co-pay"></div></div>
       </form>`,
-    footer: `<button class="btn btn-ghost" data-close>Voltar</button><button class="btn btn-ok" id="co-ok">${icon('check')} Concluir atendimento</button>`,
+    footer: `<button class="btn btn-ghost" data-close>Voltar</button><button class="btn btn-ok" id="co-ok">${icon('check')} Concluir e receber</button>`,
   });
   const f = m.$('#co');
+  const pe = paymentEditor(m.$('#co-pay'), { due: 0, onChange: () => {} });
   const calc = () => {
-    const price = Math.max(0, parseMoney(f.price.value)), disc = Math.min(price, Math.max(0, parseMoney(f.discount.value)));
+    const courtesy = !!f.courtesy?.checked;
+    const price = Math.max(0, parseMoney(f.price.value));
+    const dRaw = okDisc ? Math.max(0, parseMoney(f.discount.value)) : 0;
+    const disc = courtesy ? price : Math.min(price, f.dtype.value === 'pct' ? round2(price * Math.min(100, dRaw) / 100) : dRaw);
     const svcNet = Math.max(0, round2(price - disc));
     const prod = round2(sum(lines, (l) => l.price * l.qty));
+    const tip = Math.max(0, round2(parseMoney(f.tip.value)));
     const excess = round2(Math.max(0, depPaid - svcNet - prod));
-    const commBase = pkg ? pkgUnit : svcNet;
-    m.$('#co-total').textContent = money(Math.max(0, round2(svcNet + prod - depPaid)));
-    m.$('#co-comm').textContent = money(round2(commBase * pct / 100));
+    const due = Math.max(0, round2(svcNet + prod + tip - depPaid));
+    const mat = round2(sum(mats, (x) => { const p = S.products.find((y) => y.id === x.productId); return p ? x.qty * unitCost(p) : 0; }));
+    pe.setDue(due);
+    const pay = pe.get();
+    const feeSvc = S.salon.commissionBase === 'liquido' && pay.paid ? round2(pay.fee * (Math.max(0, svcNet - depPaid) / Math.max(0.01, pay.paid))) : 0;
+    const commBase = pkg ? pkgUnit : round2(Math.max(0, svcNet - feeSvc));
+    m.$('#s-svc').textContent = money(price);
+    m.$('#s-disc-r').hidden = !disc; m.$('#s-disc').textContent = `− ${money(disc)}${courtesy ? ' (cortesia)' : ''}`;
+    m.$('#co-dr').hidden = !(disc > 0 && !courtesy);
+    if (m.$('#co-cr')) m.$('#co-cr').hidden = !courtesy;
+    m.$('#s-prod-r').hidden = !prod; m.$('#s-prod').textContent = money(prod);
+    m.$('#s-tip-r').hidden = !tip; m.$('#s-tip').textContent = money(tip);
+    m.$('#s-mat-r').hidden = !mat; m.$('#s-mat').textContent = money(mat);
+    m.$('#co-total').textContent = money(due);
+    m.$('#co-comm').textContent = money(round2(commBase * pct / 100) + tip);
     m.$('#co-exc').textContent = excess ? `O sinal pago é maior que o total. Fica lançado "a pagar" a devolução de ${money(excess)} para a cliente.` : '';
-    return { price, disc, svcNet, prod, excess, commBase };
+    m.$('#co-pay-sec').hidden = f.paidStatus.value === 'pendente' || due <= 0;
+    return { price, disc, svcNet, prod, tip, excess, commBase, due, mat, courtesy };
   };
   const drawLines = () => {
     const box = m.$('#co-lines'); if (!box) return;
@@ -491,51 +558,92 @@ export function openCheckout(id) {
     box.querySelectorAll('[data-q]').forEach((el) => el.oninput = () => { lines[el.dataset.q].qty = Math.max(1, Number(el.value) || 1); calc(); });
     box.querySelectorAll('[data-rm]').forEach((el) => el.onclick = () => { lines.splice(el.dataset.rm, 1); drawLines(); calc(); });
   };
+  const drawMats = () => {
+    const box = m.$('#co-mats'); if (!box) return;
+    box.innerHTML = mats.length ? mats.map((x, i) => { const p = S.products.find((y) => y.id === x.productId); if (!p) return ''; return `<div class="row mat-row"><span class="grow">${esc(p.name)}<span class="tiny muted"> · em estoque ${fmtStock(p)}</span></span><input type="number" min="0" step="0.1" value="${x.qty}" data-mq="${i}" style="width:80px"><span class="small muted" style="width:44px">${esc(MEASURES[pmeasure(p)] || pmeasure(p))}</span><button type="button" class="icon-btn sm" data-mr="${i}">${icon('x', 16)}</button></div>`; }).join('') : '<span class="small muted">Nenhum material ligado a este serviço.</span>';
+    box.querySelectorAll('[data-mq]').forEach((el) => el.oninput = () => { mats[el.dataset.mq].qty = Math.max(0, Number(el.value) || 0); calc(); });
+    box.querySelectorAll('[data-mr]').forEach((el) => el.onclick = () => { mats.splice(el.dataset.mr, 1); drawMats(); calc(); });
+  };
   m.$('#co-prod')?.addEventListener('change', (e) => {
     const p = S.products.find((x) => x.id === e.target.value); e.target.value = '';
     if (!p) return;
     const ex = lines.find((l) => l.productId === p.id);
-    if (ex) ex.qty++; else lines.push({ productId: p.id, name: p.name, price: Number(p.price) || 0, qty: 1 });
+    if (ex) ex.qty++; else lines.push({ productId: p.id, name: p.name, price: Number(p.price) || 0, cost: Number(p.cost) || 0, qty: 1 });
     drawLines(); calc();
   });
-  f.price.oninput = calc; f.discount.oninput = calc; calc();
+  m.$('#co-mat')?.addEventListener('change', (e) => {
+    const p = S.products.find((x) => x.id === e.target.value); e.target.value = '';
+    if (!p || mats.some((x) => x.productId === p.id)) return;
+    mats.push({ productId: p.id, qty: fractional(p) ? 1 : 1 }); drawMats(); calc();
+  });
+  f.addEventListener('input', calc); f.addEventListener('change', calc);
+  drawMats(); calc();
   m.$('#co-ok').onclick = (e) => busy(e.currentTarget, async () => {
-    const { disc, svcNet, prod, excess, commBase } = calc();
-    const method = f.method.value, paidStatus = f.paidStatus.value;
+    const { disc, svcNet, prod, tip, excess, commBase, due, mat, courtesy } = calc();
+    const paidStatus = due > 0 ? f.paidStatus.value : 'pago';
+    const pay = pe.get();
+    if (paidStatus === 'pago' && due > 0 && Math.abs(pay.paid - due) > 0.009) return toast(pay.paid < due ? `Falta lançar ${money(due - pay.paid)} nas formas de pagamento.` : `As formas somam ${money(pay.paid)}, mais que o total ${money(due)}.`, 'err', 4500);
     const total = round2(svcNet + prod);
-    const commissionValue = round2(commBase * pct / 100);
+    const commissionValue = round2(commBase * pct / 100 + tip);
+    const method = paidStatus === 'pago' && pay.lines.length ? [...pay.lines].sort((x, y) => y.amount - x.amount)[0].method : (f.paidStatus.value === 'pendente' ? 'pix' : 'pix');
     // outro aparelho pode ter finalizado no meio tempo: confere no banco antes de lançar
     const fresh = await S.db.get('appointments', a.id).catch(() => null);
     if (fresh?.checkout) { toast('Este atendimento já foi finalizado em outro aparelho.', 'err', 5000); m.close(); return; }
+    if (paidStatus === 'pago' && due > 0) { const why = await ensureOpen(); if (why) return toast(why, 'err', 6000); }
     if (fresh && ['cancelado', 'faltou'].includes(fresh.status)) { toast('Este horário foi cancelado em outro aparelho.', 'err', 5000); m.close(); return; }
-    // estoque: consumo do serviço + produtos vendidos (guardado para poder estornar depois)
-    const moves = new Map();
-    for (const x of svc?.products || []) moves.set(x.productId, (moves.get(x.productId) || 0) + Number(x.qty || 0));
-    for (const l of lines) moves.set(l.productId, (moves.get(l.productId) || 0) + l.qty);
-    const stock = {};
-    for (const [pid, q] of moves) { const p = S.products.find((x) => x.id === pid); if (p && p.controls !== false && q) stock[pid] = q; }
+    // estoque: material usado (na medida) + produtos vendidos (por embalagem). Guardado para poder estornar.
+    const stock = stockMoves(mats, lines);
+    const neg = goesNegative(stock);
+    if (neg.length && !(await confirmDialog({ title: 'Estoque vai ficar negativo', text: `${neg.map(({ p }) => `<b>${esc(p.name)}</b> (tem ${esc(fmtStock(p))})`).join(', ')}. Registrar mesmo assim? Depois dê entrada da compra em Estoque.`, ok: 'Registrar' }))) return;
     const svcDue = round2(Math.max(0, svcNet - depPaid)); // o sinal já entrou no financeiro quando foi pago
     const prodDue = round2(Math.max(0, prod - Math.max(0, depPaid - svcNet)));
+    const now = Date.now();
+    const payLines = paidStatus === 'pago' ? pay.lines : [];
     const ops = [{
       op: 'update', path: 'appointments', id: a.id, data: {
-        status: 'concluido', updatedAt: Date.now(), completedAt: a.completedAt || Date.now(),
-        checkout: { total, service: svcNet, discount: disc, products: lines, method, paidStatus: (svcDue + prodDue) > 0 ? paidStatus : 'pago', deposit: depPaid, depositExcess: excess, commissionBase: commBase, stock, at: Date.now(), by: S.user.uid },
+        status: 'concluido', updatedAt: now, completedAt: a.completedAt || now,
+        checkout: { total, service: svcNet, discount: disc, discountReason: disc && !courtesy ? f.dreason.value : null, courtesy: courtesy ? (f.creason?.value || 'Cortesia') : null, tip, products: lines, materials: mats.filter((x) => x.qty > 0), materialCost: mat, method, payments: payLines, fee: paidStatus === 'pago' ? pay.fee : 0, paidStatus, deposit: depPaid, depositExcess: excess, commissionBase: commBase, stock, at: now, by: S.user.uid },
         commissionPct: pct, commissionValue, price: pkg ? (a.price || 0) : round2(svcNet + disc),
       },
     }];
-    if (svcDue > 0) ops.push({ op: 'set', path: 'finance', id: FID.svc(a.id), data: { type: 'in', category: 'Atendimento', description: `${a.serviceName} — ${a.clientName}${depPaid ? ' (restante após sinal)' : ''}`, amount: svcDue, date: a.date, method, status: paidStatus, apptId: a.id, clientId: a.clientId || null, clientName: a.clientName, professionalId: a.professionalId, createdAt: Date.now(), by: S.user.uid } });
-    if (prodDue > 0) ops.push({ op: 'set', path: 'finance', id: FID.prod(a.id), data: { type: 'in', category: 'Venda de produto', description: `${lines.map((l) => `${l.name} ×${l.qty}`).join(', ')} — ${a.clientName}`, amount: prodDue, date: a.date, method, status: paidStatus, apptId: a.id, clientId: a.clientId || null, clientName: a.clientName, professionalId: a.professionalId, createdAt: Date.now(), by: S.user.uid } });
-    if (excess > 0 && app.can('finance')) ops.push({ op: 'set', path: 'finance', id: FID.sinalExcess(a.id), data: { type: 'out', category: 'Devolução de sinal', description: `Devolver diferença do sinal — ${a.clientName}`, amount: excess, date: a.date, method: 'pix', status: 'pendente', apptId: a.id, clientId: a.clientId || null, clientName: a.clientName, createdAt: Date.now(), by: S.user.uid } });
+    const base = { date: paidStatus === 'pago' ? today() : a.date, apptDate: a.date, status: paidStatus, apptId: a.id, clientId: a.clientId || null, clientName: a.clientName, professionalId: a.professionalId, createdAt: now, by: S.user.uid };
+    const parts = [['svc', svcDue], ['prod', prodDue], ['tip', tip]].filter(([, v]) => v > 0);
+    const alloc = paidStatus === 'pago' ? allocate(parts, payLines) : parts.map(([part, amount]) => ({ part, method: 'pix', amount, installments: 1 }));
+    const seen = {};
+    for (const x of alloc) {
+      const n = (seen[x.part] = (seen[x.part] || 0) + 1);
+      const fid = x.part === 'svc' ? FID.svc(a.id) : x.part === 'prod' ? FID.prod(a.id) : `ap_${a.id}_tip`;
+      const desc = x.part === 'svc' ? `${a.serviceName} — ${a.clientName}${depPaid ? ' (restante após sinal)' : ''}` : x.part === 'prod' ? `${lines.map((l) => `${l.name} ×${l.qty}`).join(', ')} — ${a.clientName}` : `Gorjeta para ${a.professionalName} — ${a.clientName}`;
+      ops.push({ op: 'set', path: 'finance', id: n > 1 ? `${fid}_${n}` : fid, data: { ...base, type: 'in', category: x.part === 'svc' ? 'Atendimento' : x.part === 'prod' ? 'Venda de produto' : 'Gorjeta', description: desc, amount: x.amount, method: x.method, ...(x.installments > 1 ? { installments: x.installments } : {}) } });
+    }
+    if (paidStatus === 'pago' && pay.fee > 0 && app.can('finance')) ops.push({ op: 'set', path: 'finance', id: `ap_${a.id}_taxa`, data: { ...base, status: 'pago', type: 'out', category: 'Taxas de cartão', description: `Taxa da maquininha — ${a.clientName} (${methodsText(pay.lines.filter((l) => l.fee))})`, amount: pay.fee, method: 'outro' } });
+    if (excess > 0 && app.can('finance')) ops.push({ op: 'set', path: 'finance', id: FID.sinalExcess(a.id), data: { ...base, type: 'out', category: 'Devolução de sinal', description: `Devolver diferença do sinal — ${a.clientName}`, amount: excess, method: 'pix', status: 'pendente' } });
     for (const [pid, q] of Object.entries(stock)) ops.push({ op: 'update', path: 'products', id: pid, data: { stock: S.db.INC(-q) } });
+    ops.push(...stockLogOps(stock, -1, lines.length && !mats.length ? 'venda' : 'atendimento', { ref: a.id, reason: `${a.serviceName} — ${a.clientName}`, now }));
     if (a.clientPhone) ops.push({ op: 'set', path: `clientIndex/${a.clientPhone}/bookings`, id: a.id, data: { status: 'concluido' }, merge: true });
     try {
       await S.db.batch(ops);
-      toast(paidStatus === 'pago' ? `Recebido ${money(Math.max(0, total - depPaid))}. Atendimento concluído!` : 'Concluído. Pagamento ficou pendente.');
       m.close();
-      const low = [...moves.keys()].map((pid) => S.products.find((x) => x.id === pid)).filter((p) => p && p.controls !== false && (Number(p.stock) - moves.get(p.id)) <= (Number(p.minStock) || 0));
-      if (low.length) setTimeout(() => toast(`Estoque baixo: ${low.map((p) => p.name).join(', ')}`, 'info', 5000), 600);
+      const low = Object.keys(stock).map((pid) => S.products.find((x) => x.id === pid)).filter((p) => p && p.controls !== false && (Number(p.stock) - stock[p.id]) <= (Number(p.minStock) || 0));
+      if (low.length) setTimeout(() => toast(`Hora de repor: ${low.map((p) => p.name).join(', ')}`, 'info', 5000), 600);
+      receiptDone({ a, paidStatus, due, lines, disc, courtesy: courtesy ? (f.creason?.value || 'Cortesia') : null, tip, depPaid, svcNet, payLines, group });
     } catch (err) { toast(friendlyError(err), 'err'); }
   });
+}
+
+function receiptDone({ a, paidStatus, due, lines, disc, courtesy, tip, depPaid, svcNet, payLines, group }) {
+  const text = receiptText({ clientName: a.clientName, date: a.date, items: [{ name: a.serviceName, pro: a.professionalName, value: round2(svcNet + disc) }], products: lines, discount: courtesy ? 0 : disc, courtesy, tip, deposit: depPaid, total: due, lines: payLines });
+  const link = a.clientPhone ? waLink(a.clientPhone, text) : null;
+  const next = group[0];
+  const m = modal({
+    title: paidStatus === 'pago' ? 'Recebido!' : 'Concluído', size: 'sm',
+    body: `<div class="center stack"><div class="done-ic sm">${icon('check', 30)}</div>
+      <p>${paidStatus === 'pago' ? `Recebido <b>${money(due)}</b>${payLines.length > 1 ? ` (${esc(methodsText(payLines))})` : payLines[0] ? ` no ${esc(PAY_METHODS[payLines[0].method])}` : ''}.` : 'O pagamento ficou <b>pendente</b> em "A receber".'}</p>
+      ${payLines.some((l) => l.change) ? `<div class="alert ok">${icon('cash')} Troco: <b>${money(sum(payLines, (l) => l.change || 0))}</b></div>` : ''}
+      <pre class="receipt">${esc(text)}</pre></div>`,
+    footer: `${link ? `<a class="btn btn-wa" id="rc-wa" target="_blank" rel="noopener" href="${link}">${icon('whatsapp', 16)} Enviar recibo</a>` : ''}${next ? `<button class="btn btn-soft" id="rc-next">Finalizar ${esc(next.serviceName)}</button>` : ''}<button class="btn btn-primary" data-close>Fechar</button>`,
+  });
+  m.$('#rc-next')?.addEventListener('click', () => { m.close(); openCheckout(next.id); });
 }
 
 function openPayPending(a) {
@@ -547,6 +655,7 @@ function openPayPending(a) {
     footer: `<button class="btn btn-ghost" data-close>Voltar</button><button class="btn btn-ok" id="pp-ok">Confirmar recebimento</button>`,
   });
   m.$('#pp-ok').onclick = (e) => busy(e.currentTarget, async () => {
+    { const why = await ensureOpen(); if (why) return toast(why, 'err', 6000); }
     const method = m.$('#pp-m').value;
     const ops = [{ op: 'update', path: 'appointments', id: a.id, data: { 'checkout.paidStatus': 'pago', 'checkout.method': method, 'checkout.paidAt': Date.now() } }];
     // lançamentos pendentes podem não estar carregados (financeiro restrito): procura direto
@@ -607,14 +716,16 @@ export function openClientForm(id, onSaved) {
       </div>
       <div class="grid2">
         <label class="field"><span>Instagram</span><input name="instagram" value="${esc(c.instagram || '')}" placeholder="@"></label>
-        <label class="field"><span>Etiquetas</span><input name="tags" value="${esc((c.tags || []).join(', '))}" placeholder="VIP, noiva, cabelo cacheado"></label>
+        <div></div>
       </div>
+      <div class="field"><span>Etiquetas <i class="muted">(toque para marcar)</i></span><div id="cf-tags"></div></div>
       <label class="field"><span>Ficha / observações importantes</span><textarea name="notes" rows="3" placeholder="Alergias, fórmula de coloração, preferências…">${esc(c.notes || '')}</textarea><small>Aparece em destaque ao agendar e no atendimento.</small></label>
       <label class="check"><input type="checkbox" name="waOptOut" ${c.waOptOut ? 'checked' : ''}> Não enviar mensagens automáticas para esta cliente</label>
     </form>`,
     footer: `<button class="btn btn-ghost" data-close>Cancelar</button><button class="btn btn-primary" id="cf-ok">Salvar</button>`,
   });
   maskPhoneInput(m.$('[name=phone]'));
+  const tp = tagPicker(m.$('#cf-tags'), [...(c.tags || [])]);
   m.$('#cf-ok').onclick = (e) => busy(e.currentTarget, async () => {
     const d = formData(m.$('#cf'));
     if (!d.name.trim()) return toast('Informe o nome.', 'err');
@@ -622,7 +733,7 @@ export function openClientForm(id, onSaved) {
     const phone = phoneKey(d.phone);
     const dup = phone && S.clients.find((x) => x.phone === phone && x.id !== id);
     if (dup && !(await confirmDialog({ title: 'Telefone já cadastrado', text: `Este WhatsApp já pertence a <b>${esc(dup.name)}</b>. Salvar mesmo assim?`, ok: 'Salvar' }))) return;
-    const data = { name: d.name.trim(), phone, birthday: d.birthday || '', email: d.email.trim(), instagram: d.instagram.trim(), tags: d.tags.split(',').map((t) => t.trim()).filter(Boolean), notes: d.notes.trim(), waOptOut: d.waOptOut, updatedAt: Date.now() };
+    const data = { name: d.name.trim(), phone, birthday: d.birthday || '', email: d.email.trim(), instagram: d.instagram.trim(), tags: tp.get(), notes: d.notes.trim(), waOptOut: d.waOptOut, updatedAt: Date.now() };
     try {
       let cid = id;
       if (id) await S.db.update('clients', id, data);
@@ -637,33 +748,50 @@ export function openClientForm(id, onSaved) {
 // ===========================================================================
 export function openBlockForm(pre = {}) {
   const pros = app.visiblePros();
+  const all = app.can('agendaAll') && pros.length > 1;
   const m = modal({
     title: 'Bloquear horário', size: 'sm',
     body: `<form id="bf" class="stack">
-      <label class="field"><span>Profissional</span><select name="pro">${pros.map((p) => `<option value="${p.id}" ${p.id === pre.professionalId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>Profissional</span><select name="pro">${pros.map((p) => `<option value="${p.id}" ${p.id === pre.professionalId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}${all ? '<option value="all">Salão inteiro (feriado, evento)</option>' : ''}</select></label>
       <label class="field"><span>Data</span><input type="date" name="date" value="${pre.date || today()}"></label>
-      <label class="check"><input type="checkbox" name="allDay"> Dia inteiro (folga)</label>
+      <label class="check"><input type="checkbox" name="allDay"> Dia inteiro (folga ou feriado)</label>
       <div class="grid2" id="bf-t"><label class="field"><span>De</span><input type="time" name="start" value="${pre.start || '12:00'}"></label><label class="field"><span>Até</span><input type="time" name="end" value="${pre.end || toHHMM(toMin(pre.start || '12:00') + 60)}"></label></div>
-      <label class="field"><span>Motivo</span><input name="reason" placeholder="Ex.: almoço, curso, médico"></label>
-      <p class="small muted">O horário some da página de agendamento online.</p>
+      <label class="field"><span>Repetir</span><select name="rep"><option value="0">Só neste dia</option>${[2, 4, 8, 12, 26, 52].map((n) => `<option value="${n}">Toda semana, por ${n} semanas</option>`).join('')}</select></label>
+      <label class="field"><span>Motivo</span><input name="reason" placeholder="Ex.: almoço, curso, médico, feriado"></label>
+      <div id="bf-warn"></div>
+      <p class="small muted">O horário some da página de agendamento online. Atendimentos já marcados continuam na agenda: o app avisa quais são para você remarcar.</p>
     </form>`,
     footer: `<button class="btn btn-ghost" data-close>Cancelar</button><button class="btn btn-primary" id="bf-ok">Bloquear</button>`,
   });
   const f = m.$('#bf');
-  f.allDay.onchange = () => m.$('#bf-t').classList.toggle('hidden', f.allDay.checked);
+  const read = () => { const d = formData(f); const ids = d.pro === 'all' ? app.activePros().map((p) => p.id) : [d.pro]; const dates = Array.from({ length: Math.max(1, Number(d.rep) || 1) }, (_, k) => addDays(d.date, k * 7)); return { d, ids, dates }; };
+  // atendimentos que já estão marcados no período que vai ser bloqueado
+  const clashes = () => {
+    const { d, ids, dates } = read();
+    const s0 = d.allDay ? 0 : toMin(d.start), e0 = d.allDay ? 24 * 60 : toMin(d.end);
+    return S.appts.filter((a) => ids.includes(a.professionalId) && dates.includes(a.date) && ACTIVE(a) && toMin(a.start) < e0 && toMin(a.start) + (a.duration || 0) > s0);
+  };
+  const warn = () => { const c = clashes(); m.$('#bf-warn').innerHTML = c.length ? `<div class="alert warn small">${icon('alert')} <div><b>${c.length} atendimento(s) já marcado(s) nesse período</b><br>${sortBy(c, 'date', 'start').slice(0, 6).map((a) => `${fmtDate(a.date, { short: true })} ${a.start} · ${esc(a.clientName)} (${esc(firstName(a.professionalName))})`).join('<br>')}${c.length > 6 ? '<br>…' : ''}<br>Eles continuam marcados. Avise as clientes ou remarque.</div></div>` : ''; };
+  f.allDay.onchange = () => { m.$('#bf-t').classList.toggle('hidden', f.allDay.checked); warn(); };
+  f.addEventListener('change', warn); f.addEventListener('input', warn); warn();
   m.$('#bf-ok').onclick = (e) => busy(e.currentTarget, async () => {
-    const d = formData(f);
+    const { d, ids, dates } = read();
+    if (!d.allDay && toMin(d.end) <= toMin(d.start)) return toast('Horário final deve ser depois do inicial.', 'err');
+    const c = clashes();
+    if (c.length && !(await confirmDialog({ title: 'Tem cliente marcada', text: `${c.length} atendimento(s) já marcado(s) nesse período continuam na agenda. Bloquear mesmo assim?`, ok: 'Bloquear' }))) return;
     try {
-      if (d.allDay) {
-        await S.db.update('professionals', d.pro, { [`dateHours.${d.date}`]: { on: false, reason: d.reason || 'Folga' } });
-      } else {
-        if (toMin(d.end) <= toMin(d.start)) return toast('Horário final deve ser depois do inicial.', 'err');
+      const ops = [];
+      for (const pid of ids) for (const date of dates) {
+        if (d.allDay) { ops.push({ op: 'update', path: 'professionals', id: pid, data: { [`dateHours.${date}`]: { on: false, reason: d.reason || (d.pro === 'all' ? 'Salão fechado' : 'Folga') } } }); continue; }
         const id = S.db.newId('blocks');
-        const ops = [{ op: 'set', path: 'blocks', id, data: { professionalId: d.pro, date: d.date, start: d.start, end: d.end, reason: d.reason.trim(), createdAt: Date.now(), by: S.user.uid } }];
-        ops.push(...lockCreateOps({ id, professionalId: d.pro, date: d.date, start: d.start, duration: toMin(d.end) - toMin(d.start) }, { overwrite: true, kind: 'block' }));
-        await S.db.batch(ops);
+        ops.push({ op: 'set', path: 'blocks', id, data: { professionalId: pid, date, start: d.start, end: d.end, reason: d.reason.trim(), createdAt: Date.now(), by: S.user.uid, ...(dates.length > 1 ? { series: true } : {}), ...(d.pro === 'all' ? { salonWide: true } : {}) } });
+        // trava só o que está livre: nunca rouba a trava de um atendimento
+        const locks = await fetchLocks(pid, date);
+        const taken = new Set(locks.map((l) => l.id));
+        ops.push(...lockCreateOps({ id, professionalId: pid, date, start: d.start, duration: toMin(d.end) - toMin(d.start) }, { kind: 'block' }).filter((o) => !taken.has(o.id)));
       }
-      toast('Bloqueio criado.'); m.close();
+      for (let k = 0; k < ops.length; k += 400) await S.db.batch(ops.slice(k, k + 400));
+      toast(dates.length > 1 || ids.length > 1 ? `Bloqueado em ${dates.length * ids.length} agenda(s)/dia(s).` : 'Bloqueio criado.'); m.close();
     } catch (err) { toast(friendlyError(err), 'err'); }
   });
 }
@@ -679,3 +807,70 @@ export async function removeBlock(b) {
 
 export { roundDuration, DOW };
 export { openClient } from './ficha.js';
+
+// ---------------------------------------------------------------------------
+// Venda de produto avulsa (sem atendimento): balcão
+// ---------------------------------------------------------------------------
+export function openSale(app) {
+  const forSale = S.products.filter((p) => p.active !== false && p.forSale);
+  if (!forSale.length) return toast('Marque em Estoque os produtos que você vende (opção "Vendo para clientes").', 'info', 5000);
+  const lines = [];
+  const m = modal({
+    title: 'Vender produto', size: 'md',
+    body: `<form id="sl" class="stack">
+      <div class="grid2"><label class="field"><span>Cliente <i class="muted">(opcional)</i></span><input name="client" list="sl-c" placeholder="Nome da cliente"><datalist id="sl-c">${S.clients.slice(0, 400).map((c) => `<option value="${esc(c.name)}">`).join('')}</datalist></label>
+        <label class="field"><span>Quem vendeu <i class="muted">(comissão)</i></span><select name="seller"><option value="">Ninguém / salão</option>${app.activePros().map((p) => `<option value="${p.id}" ${p.id === S.myPro ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label></div>
+      <div><div class="label">Produtos</div><div id="sl-lines" class="stack mt-s" style="gap:6px"></div>
+        <div class="row mt-s"><select id="sl-prod" class="grow"><option value="">+ Adicionar produto…</option>${forSale.map((p) => `<option value="${p.id}" ${p.controls !== false && Number(p.stock) < (Number(p.size) || 1) ? 'disabled' : ''}>${esc(p.name)} — ${money(p.price)}${p.controls !== false ? ` (${fmtStock(p)})` : ''}</option>`).join('')}</select></div></div>
+      <div class="grid2"><label class="field"><span>Desconto (R$)</span><input name="discount" inputmode="decimal" value="0" ${canDiscount() ? '' : 'disabled'}></label><div class="field"><span>Total</span><b id="sl-total" style="font-size:22px;padding-top:6px"></b></div></div>
+      <div class="small muted" id="sl-margin"></div>
+      <div id="sl-pay"></div>
+    </form>`,
+    footer: `<button class="btn btn-ghost" data-close>Cancelar</button><button class="btn btn-ok" id="sl-ok">${icon('check')} Concluir venda</button>`,
+  });
+  const f = m.$('#sl');
+  const pe = paymentEditor(m.$('#sl-pay'), { due: 0 });
+  const calc = () => {
+    const gross = round2(sum(lines, (l) => l.price * l.qty));
+    const disc = Math.min(gross, Math.max(0, parseMoney(f.discount.value)));
+    const total = round2(gross - disc);
+    const cost = round2(sum(lines, (l) => l.cost * l.qty));
+    m.$('#sl-total').textContent = money(total);
+    m.$('#sl-margin').textContent = lines.length ? `Custo ${money(cost)} · lucro ${money(total - cost)}${total ? ` (${Math.round(((total - cost) / total) * 100)}%)` : ''}` : '';
+    pe.setDue(total);
+    return { gross, disc, total, cost };
+  };
+  const draw = () => {
+    m.$('#sl-lines').innerHTML = lines.map((l, i) => `<div class="row"><span class="grow">${esc(l.name)}</span><input type="number" min="1" value="${l.qty}" data-q="${i}" style="width:70px"><span class="nowrap" style="width:90px;text-align:right">${money(l.price * l.qty)}</span><button type="button" class="icon-btn sm" data-del="${i}">${icon('x', 16)}</button></div>`).join('') || '<span class="small muted">Escolha os produtos abaixo.</span>';
+    m.$$('[data-q]').forEach((el) => el.oninput = () => { lines[el.dataset.q].qty = Math.max(1, Number(el.value) || 1); calc(); });
+    m.$$('[data-del]').forEach((el) => el.onclick = () => { lines.splice(el.dataset.del, 1); draw(); calc(); });
+    calc();
+  };
+  m.$('#sl-prod').onchange = (e) => { const p = S.products.find((x) => x.id === e.target.value); e.target.value = ''; if (!p) return; const ex = lines.find((l) => l.productId === p.id); if (ex) ex.qty++; else lines.push({ productId: p.id, name: p.name, price: Number(p.price) || 0, cost: Number(p.cost) || 0, qty: 1 }); draw(); };
+  f.discount.oninput = calc;
+  draw();
+  m.$('#sl-ok').onclick = (e) => busy(e.currentTarget, async () => {
+    if (!lines.length) return toast('Adicione pelo menos um produto.', 'err');
+    const { disc, total, cost } = calc();
+    const pay = pe.get();
+    if (total > 0 && Math.abs(pay.paid - total) > 0.009) return toast(pay.paid < total ? `Falta lançar ${money(total - pay.paid)} nas formas de pagamento.` : 'As formas somam mais que o total.', 'err');
+    { const why = await ensureOpen(); if (why) return toast(why, 'err', 6000); }
+    const id = S.db.newId('sales'); const now = Date.now();
+    const cname = f.client.value.trim(); const c = cname ? S.clients.find((x) => norm(x.name) === norm(cname)) : null;
+    const seller = f.seller.value ? app.pro(f.seller.value) : null;
+    const stock = stockMoves([], lines);
+    const neg = goesNegative(stock);
+    if (neg.length && !(await confirmDialog({ title: 'Estoque vai ficar negativo', text: `${neg.map(({ p }) => `<b>${esc(p.name)}</b> (tem ${esc(fmtStock(p))})`).join(', ')}. Vender mesmo assim?`, ok: 'Vender' }))) return;
+    const ops = [{ op: 'set', path: 'sales', id, data: { date: today(), clientId: c?.id || null, clientName: c?.name || cname, sellerId: seller?.id || null, sellerName: seller?.name || '', lines, discount: disc, total, cost, payments: pay.lines, fee: pay.fee, stock, createdAt: now, by: S.user.uid } }];
+    allocate([['prod', total]], pay.lines).forEach((x, i) => ops.push({ op: 'set', path: 'finance', id: `vd_${id}${i ? `_${i + 1}` : ''}`, data: { type: 'in', category: 'Venda de produto', description: `${lines.map((l) => `${l.name} ×${l.qty}`).join(', ')}${cname ? ` — ${cname}` : ''}`, amount: x.amount, date: today(), method: x.method, ...(x.installments > 1 ? { installments: x.installments } : {}), status: 'pago', saleId: id, clientId: c?.id || null, clientName: cname, professionalId: seller?.id || null, createdAt: now, by: S.user.uid } }));
+    if (pay.fee > 0 && app.can('finance')) ops.push({ op: 'set', path: 'finance', id: `vd_${id}_taxa`, data: { type: 'out', category: 'Taxas de cartão', description: 'Taxa da maquininha — venda de produto', amount: pay.fee, date: today(), method: 'outro', status: 'pago', saleId: id, createdAt: now, by: S.user.uid } });
+    for (const [pid, q] of Object.entries(stock)) ops.push({ op: 'update', path: 'products', id: pid, data: { stock: S.db.INC(-q) } });
+    ops.push(...stockLogOps(stock, -1, 'venda', { ref: id, reason: cname ? `Venda — ${cname}` : 'Venda no balcão', now }));
+    try {
+      await S.db.batch(ops); m.close();
+      const text = receiptText({ clientName: cname || 'cliente', date: today(), products: lines, discount: disc, total, lines: pay.lines });
+      const link = c?.phone ? waLink(c.phone, text) : null;
+      modal({ title: 'Venda concluída!', size: 'sm', body: `<div class="center stack"><div class="done-ic sm">${icon('check', 30)}</div><p>Recebido <b>${money(total)}</b>${pay.lines.length ? ` (${esc(methodsText(pay.lines))})` : ''}.</p>${pay.lines.some((l) => l.change) ? `<div class="alert ok">${icon('cash')} Troco: <b>${money(sum(pay.lines, (l) => l.change || 0))}</b></div>` : ''}<pre class="receipt">${esc(text)}</pre></div>`, footer: `${link ? `<a class="btn btn-wa" target="_blank" rel="noopener" href="${link}">${icon('whatsapp', 16)} Enviar recibo</a>` : ''}<button class="btn btn-primary" data-close>Fechar</button>` });
+    } catch (err) { toast(friendlyError(err), 'err'); }
+  });
+}

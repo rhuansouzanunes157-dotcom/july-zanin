@@ -1,3 +1,4 @@
+import { openProofs, pendingProofs } from '../proofs.js';
 import { S } from '../app.js';
 import { esc, money, today, addDays, fmtDate, fmtDateRel, monthStart, monthEnd, addMonths, sum, sortBy, STATUS, birthdayKey, firstName, nowMin, toMin, DOW, MONTHS, parseYmd, pct } from '../util.js';
 import { icon, empty, avatar, copyText } from '../ui.js';
@@ -5,7 +6,7 @@ import { openAppt, openApptForm, openClient } from '../modals.js';
 import { matchesFor } from './espera.js';
 import { auditFinance } from '../ledger.js';
 import { dueSummary, pendingAll } from '../contas.js';
-import { panelTour } from '../tour.js';
+import { panelTour, fullTourSecs, fmtMin } from '../tour.js';
 
 function greeting() { const h = new Date().getHours(); return h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite'; }
 
@@ -122,8 +123,9 @@ export default {
 
     const tourKey = `jz_tour_${S.user?.uid}`;
     let showTour = false; try { showTour = !localStorage.getItem(tourKey); } catch {}
+    if (app.can('finance') && pendingProofs().length) alerts.unshift(`<a href="#/inicio" class="alert warn" id="in-proofs">${icon('image')}<div><b>${pendingProofs().length} comprovante(s) de Pix a conferir</b><br><span class="small">${pendingProofs().slice(0, 3).map((p) => `${esc(p.clientName)} · ${money(p.expected)}`).join(' · ')}</span></div></a>`);
     el.innerHTML = `
-      ${showTour ? `<div class="card tour-offer">${icon('sparkle', 22)}<div class="grow"><b>Novo por aqui?</b><span class="small muted">Faça o tour de 1 minuto e conheça cada parte do sistema. O manual completo fica em "Manual", no menu.</span></div><button class="btn btn-primary btn-sm" id="tour-go">${icon('play', 16)} Fazer o tour</button><button class="btn btn-ghost btn-sm" id="tour-no">Agora não</button></div>` : ''}
+      ${showTour ? `<div class="card tour-offer">${icon('sparkle', 22)}<div class="grow"><b>Novo por aqui?</b><span class="small muted">Faça o tour guiado (cerca de ${fmtMin(fullTourSecs(app))}, dá para parar e continuar depois) e conheça cada tela e cada janela. O manual completo fica em "Manual", no menu.</span></div><button class="btn btn-primary btn-sm" id="tour-go">${icon('play', 16)} Fazer o tour</button><button class="btn btn-ghost btn-sm" id="tour-no">Agora não</button></div>` : ''}
       <div class="hello"><h2>${greeting()}, ${esc(firstName(S.me?.name))}! 💕</h2>
         <p>${todayList.length ? `Hoje ${mine ? 'você tem' : 'o salão tem'} <b>${todayList.length}</b> atendimento(s)${pendingConfirm ? ` · ${pendingConfirm} de hoje e amanhã sem confirmação da cliente` : ''}.` : 'Nenhum atendimento hoje até agora.'}</p></div>
       <div class="kpis">
@@ -162,6 +164,7 @@ export default {
           </div>
         </div>
       </div>`;
+    el.querySelector('#in-proofs')?.addEventListener('click', (e) => { e.preventDefault(); openProofs(app); });
     el.querySelector('#tour-go')?.addEventListener('click', () => panelTour(app));
     el.querySelector('#tour-no')?.addEventListener('click', () => { try { localStorage.setItem(tourKey, '1'); } catch {} app.refresh(); });
     el.querySelectorAll('[data-appt]').forEach((x) => x.onclick = (e) => { e.stopPropagation(); openAppt(x.dataset.appt); });

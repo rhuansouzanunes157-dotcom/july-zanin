@@ -12,7 +12,7 @@ const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } })
 const page = await ctx.newPage(); watch(page, 'volume');
 await page.goto(base + '/index.html'); await page.waitForSelector('#login-form');
 await page.evaluate(() => {
-  const st = JSON.parse(localStorage.getItem('jz_demo_db_v3'));
+  const st = JSON.parse(localStorage.getItem('jz_demo_db_v4'));
   const pros = Object.keys(st.professionals); const svcs = Object.entries(st.services);
   const pad = (n) => String(n).padStart(2, '0');
   const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -32,7 +32,7 @@ await page.evaluate(() => {
       st.finance[`ap_${id}_svc`] = { type: 'in', category: 'Atendimento', description: `${s.name}`, amount: price, date, method: 'pix', status: 'pago', apptId: id, createdAt: now };
     }
   }
-  localStorage.setItem('jz_demo_db_v3', JSON.stringify(st));
+  localStorage.setItem('jz_demo_db_v4', JSON.stringify(st));
 });
 await page.reload();
 await page.click('[data-demo="july@demo.com"]');
@@ -50,8 +50,8 @@ for (const v of ['inicio', 'agenda', 'espera', 'clientes', 'pacotes', 'financeir
 const slow = Object.entries(timings).filter(([, ms]) => ms > 3500);
 ok('1b todas as telas abrem em menos de 3,5 s com volume alto', !slow.length, timings);
 t0 = Date.now();
-await page.goto(base + '/index.html#/clientes'); await page.waitForTimeout(400);
-const search = await page.$('.page input[type=search], .page input[placeholder*="Buscar"]');
+await page.goto(base + '/index.html#/clientes'); await page.waitForTimeout(400); await page.screenshot({ path: '/tmp/shots/stress-cl.png' });
+const search = await page.waitForSelector('#cl-q', { state: 'visible', timeout: 15000 }).catch(() => null);
 if (search) { await search.fill('Volume 1499'); await page.waitForTimeout(500); }
 ok('1c busca de cliente responde', !!search && (await page.textContent('.page')).includes('Volume 1499'), { ms: Date.now() - t0 });
 const auditMs = await page.evaluate(async () => { const m = await import('./assets/js/ledger.js'); const t = performance.now(); m.auditFinance(); return Math.round(performance.now() - t); });
@@ -79,7 +79,7 @@ while (Date.now() < endAt) {
   if (clicks % 40 === 0) await mp.evaluate(() => document.querySelectorAll('.modal-wrap').forEach((w) => w.querySelector('[data-close]')?.click())).catch(() => {});
   if (clicks % 150 === 0) await mp.goto(base + '/index.html#/' + ['inicio', 'agenda', 'financeiro', 'comissoes', 'clientes', 'pacotes', 'espera'][clicks / 150 % 7]).catch(() => {});
 }
-const s2 = await mp.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v3')));
+const s2 = await mp.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v4')));
 const neg = Object.values(s2.finance).filter((f) => !(Number.isFinite(f.amount) && f.amount > 0));
 ok(`2a ${clicks} cliques aleatórios sem erro de tela`, !errors.some((e) => e.startsWith('[macaco')), errors.filter((e) => e.startsWith('[macaco')).slice(0, 5));
 ok('2b caixa continua sem valores inválidos depois dos cliques', !neg.length, neg.slice(0, 3));
@@ -94,16 +94,16 @@ for (let i = 0; i < 6; i++) { const p = await ctx3.newPage(); watch(p, 'aba' + i
 await tabs[0].goto(base + '/agendar.html'); await tabs[0].waitForSelector('[data-svc]');
 await Promise.all(tabs.slice(1).map((p) => p.goto(base + '/agendar.html')));
 for (const [i, p] of tabs.entries()) {
-  await p.waitForSelector('[data-svc="s7"]'); await p.click('[data-svc="s7"]');
+  await p.waitForSelector('[data-svc="s7"]'); await p.click('[data-svc="s7"]'); await p.click('#bar [data-cta]');
   await p.waitForSelector('[data-pro]'); await p.click('[data-pro]');
   await p.waitForSelector('[data-t]'); await p.click('[data-t]');
   await p.click('#bar [data-cta]'); await p.waitForSelector('#f');
-  await p.fill('#f [name=name]', `Corrida Cliente ${i}`); await p.fill('#f [name=phone]', `1196666000${i}`);
+  await p.fill('#f [name=phone]', `1196666000${i}`); await p.waitForTimeout(300); await p.fill('#f [name=name]', `Corrida Cliente ${'ABCDEF'[i]}na`);
 }
 // no modo demonstração o armazenamento do navegador demora alguns ms entre abas; a corrida atômica real é testada no banco (rules.test.mjs)
 for (const p of tabs) { await p.click('[data-cta2]'); await p.waitForTimeout(350); }
 await tabs[0].waitForTimeout(2500);
-const s3 = await tabs[0].evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v3')));
+const s3 = await tabs[0].evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v4')));
 const race = Object.values(s3.appointments).filter((a) => a.clientName?.startsWith('Corrida Cliente'));
 const keys = new Set(race.map((a) => `${a.professionalId}|${a.date}|${a.start}`));
 ok('3a seis clientes no mesmo horário: só uma reserva fica com o horário', race.length >= 1 && keys.size === race.length, race.map((a) => `${a.clientName} ${a.date} ${a.start}`));
@@ -118,14 +118,14 @@ await bp.goto(base + '/agendar.html');
 let booked = 0;
 for (let i = 0; i < 25; i++) {
   await bp.goto(base + '/agendar.html'); await bp.waitForSelector('[data-svc="s11"]');
-  await bp.click('[data-svc="s11"]'); await bp.waitForSelector('[data-pro]'); await bp.click('[data-pro]');
+  await bp.click('[data-svc="s11"]'); await bp.click('#bar [data-cta]'); await bp.waitForSelector('[data-pro]'); await bp.click('[data-pro]');
   const has = await bp.waitForSelector('[data-t]', { timeout: 8000 }).then(() => true).catch(() => false);
   if (!has) break;
   await bp.click('[data-t]'); await bp.click('#bar [data-cta]'); await bp.waitForSelector('#f');
-  await bp.fill('#f [name=name]', `Sequencia Cliente ${i}`); await bp.fill('#f [name=phone]', `119777700${String(i).padStart(2, '0')}`);
+  await bp.fill('#f [name=phone]', `119777700${String(i).padStart(2, '0')}`); await bp.waitForTimeout(300); await bp.fill('#f [name=name]', `Sequencia Cliente ${'BCDFGJKLMNPRSTVZBCDFGJKLM'[i]}${'aeiou'[i % 5]}${i >= 20 ? 'na' : 'ra'}`);
   await bp.click('[data-cta2]'); await bp.waitForSelector('.done-ic', { timeout: 8000 }); booked++;
 }
-const s4 = await bp.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v3')));
+const s4 = await bp.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v4')));
 const carla = Object.values(s4.appointments).filter((a) => a.professionalId === 'p_carla' && !['cancelado', 'faltou'].includes(a.status));
 const overlap = [];
 const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));

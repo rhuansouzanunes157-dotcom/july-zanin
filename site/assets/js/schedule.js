@@ -74,3 +74,17 @@ export function overlaps(appts, { professionalId, date, start, duration, ignoreI
     && !['cancelado', 'faltou'].includes(a.status)
     && s < toMin(a.start) + (Number(a.duration) || 0) && e > toMin(a.start));
 }
+
+/** Um horário exato está livre? (expediente, intervalo, travas e antecedência) */
+export function freeAt({ pro, date, start, duration, busy, salon = {}, minAdvanceMin = 0 }) {
+  if (date < today()) return false;
+  const h = hoursFor(pro, date, salon);
+  if (!h.on) return false;
+  const s = toMin(start), dur = roundDuration(duration);
+  if (s < toMin(h.start) || s + dur > toMin(h.end)) return false;
+  if ((h.breaks || []).some(([a, b]) => s < toMin(b) && s + dur > toMin(a))) return false;
+  const [Y, M, D] = date.split('-').map(Number);
+  if (new Date(Y, M - 1, D).getTime() + s * 60000 < Date.now() + (Number(minAdvanceMin) || 0) * 60000) return false;
+  for (let u = s; u < s + dur; u += UNIT) if (busy.has(toHHMM(u))) return false;
+  return true;
+}

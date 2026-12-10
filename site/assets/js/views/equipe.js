@@ -22,7 +22,7 @@ export default {
     const pros = sortBy(S.pros, 'order', 'name');
     const usersNoPro = S.users.filter((u) => !u.professionalId);
     el.innerHTML = `
-      <div class="list-cards">
+      <div class="list-cards pro-list">
         ${pros.map((p) => {
           const done = S.appts.filter((a) => a.professionalId === p.id && a.status === 'concluido' && a.date >= ms);
           const rev = sum(done, (a) => a.checkout?.total ?? a.price);
@@ -91,7 +91,7 @@ export function openProForm(app, id, tab = 'perfil') {
       <div class="tabs">${[['perfil', 'Perfil'], ['servicos', 'Serviços e comissão'], ['horarios', 'Horários e folgas']].map(([k, v]) => `<button data-tab="${k}" class="${k === tab ? 'on' : ''}">${v}</button>`).join('')}</div>
       <form id="pf">
         <section data-pane="perfil" class="stack">
-          <div class="photo-pick"><span id="pf-av">${avatar(p.name || '?', p.color, 72, p.photo)}</span><div class="stack" style="gap:6px"><b class="small">Foto de perfil</b><span class="tiny muted">Aparece para as clientes na página de agendamento.</span><div class="row"><label class="btn btn-soft btn-sm">${icon('camera', 15)} Escolher foto<input type="file" accept="image/*" id="pf-photo" hidden></label><button type="button" class="btn btn-ghost btn-sm ${p.photo ? '' : 'hidden'}" id="pf-photo-rm">Remover</button></div></div></div>
+          <div class="photo-pick"><span id="pf-av">${avatar(p.name || '?', p.color, 72, p.photo)}</span><div class="stack" style="gap:6px"><b class="small">Foto de perfil</b><span class="tiny muted">Aparece para as clientes na página de agendamento.</span><div class="row"><label class="btn btn-soft btn-sm">${icon('camera', 15)} Escolher foto<input type="file" accept="image/*,.heic,.heif" id="pf-photo" hidden></label><button type="button" class="btn btn-ghost btn-sm ${p.photo ? '' : 'hidden'}" id="pf-photo-rm">Remover</button></div></div></div>
           <div class="grid2">
             <label class="field"><span>Nome</span><input name="name" value="${esc(p.name)}" required></label>
             <label class="field"><span>Especialidade / cargo</span><input name="title" value="${esc(p.title || '')}" placeholder="Ex.: Manicure"></label>

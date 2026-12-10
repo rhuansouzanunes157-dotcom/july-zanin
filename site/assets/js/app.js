@@ -1,8 +1,10 @@
+import { intro, stagger } from './fx.js';
 // Painel July Zanin — inicialização, login, estado e navegação
 import { initData, friendlyError } from './data.js';
 import { BRAND, DEMO, DEFAULT_PLAN } from './config.js';
 import { resolvePlan, planFor, PLANS, MODULES } from './plans.js';
 import { esc, today, addDays, fmtDate, DOW, registerSW, canInstall, onInstallChange, promptInstall, isStandalone, isIOS } from './util.js';
+import { screenTour, hasScreenTour } from './tour.js';
 import { icon, toast, modal, avatar, busy, confirmDialog, closeAllModals } from './ui.js';
 import { DEFAULT_SALON, DEFAULT_HOURS, ROLES, PERMS } from './defaults.js';
 import { seedDemo, DEMO_ACCOUNTS } from './demo-seed.js';
@@ -21,15 +23,16 @@ import vWhatsapp from './views/whatsapp.js';
 import vConfig from './views/config.js';
 import vAjuda from './views/ajuda.js';
 import vEspera from './views/espera.js';
+import vCaixa from './views/caixa.js';
 import { lockDeleteOps } from './schedule.js';
 import { ensureBills } from './contas.js';
 import { demoProcessQueue } from './views/whatsapp.js';
 import { renderTemplate, apptVars } from './util.js';
 
-const VIEWS = [vInicio, vAgenda, vEspera, vClientes, vPacotes, vEquipe, vServicos, vEstoque, vFinanceiro, vComissoes, vRelatorios, vWhatsapp, vConfig, vAjuda];
+const VIEWS = [vInicio, vAgenda, vEspera, vClientes, vPacotes, vEquipe, vServicos, vEstoque, vFinanceiro, vCaixa, vComissoes, vRelatorios, vWhatsapp, vConfig, vAjuda];
 const NAV = [
   { sec: null, ids: ['inicio', 'agenda', 'espera', 'clientes', 'pacotes'] },
-  { sec: 'Gestão', ids: ['financeiro', 'comissoes', 'relatorios'] },
+  { sec: 'Gestão', ids: ['financeiro', 'caixa', 'comissoes', 'relatorios'] },
   { sec: 'Salão', ids: ['equipe', 'servicos', 'estoque', 'whatsapp', 'config'] },
   { sec: null, ids: ['ajuda'] },
 ];
@@ -39,8 +42,8 @@ export const S = {
   db: null, auth: null, demo: DEMO,
   user: null, me: null, perms: {}, isAdmin: false, myPro: null,
   salon: { ...DEFAULT_SALON }, pros: [], staffPriv: {}, services: [], clients: [], appts: [], blocks: [],
-  products: [], packages: [], finance: [], payouts: [], messages: [], users: [], waStatus: null,
-  reviews: [], waitlist: [], intakes: [], closings: [], bills: [], waChats: [], financePending: [],
+  products: [], lists: [], packages: [], finance: [], payouts: [], messages: [], users: [], waStatus: null,
+  reviews: [], waitlist: [], intakes: [], closings: [], bills: [], waChats: [], financePending: [], sales: [], cash: [], cashMoves: [], cashDays: [], proofs: [], stockLog: [],
   loaded: new Set(), since: addDays(today(), -120),
   plan: resolvePlan(null, DEFAULT_PLAN),
 };
@@ -111,7 +114,7 @@ function applyMe(me) {
 }
 
 function sub(key, unsub) { subs.push(unsub); }
-function loaded(key) { S.loaded.add(key); app.refresh(); if (key === 'finance' || key === 'financePending') billsTick(); }
+function loaded(key) { S.loaded.add(key); app.refresh(); if (key === 'clients') setTimeout(syncProfiles, 1500); if (key === 'finance' || key === 'financePending') billsTick(); }
 // Contas fixas: gera os lançamentos do mês (atual e próximo) assim que os dados chegam, e de hora em hora.
 let billsT = null, billsTimer = null;
 function billsTick() {
@@ -129,6 +132,7 @@ function startSubscriptions() {
   sub('salon', db.watchDoc('settings', 'salon', (d) => { S.salon = { ...DEFAULT_SALON, ...(d || {}), wa: { ...DEFAULT_SALON.wa, ...(d?.wa || {}), templates: { ...DEFAULT_SALON.wa.templates, ...(d?.wa?.templates || {}) } } }; renderBrand(); loaded('salon'); }, err('salon')));
   sub('pros', db.watch('professionals', {}, (a) => { S.pros = a; loaded('pros'); }, err('pros')));
   sub('services', db.watch('services', {}, (a) => { S.services = a; loaded('services'); }, err('services')));
+  sub('lists', db.watch('lists', {}, (a) => { S.lists = a; loaded('lists'); }, err('lists')));
   sub('blocks', db.watch('blocks', { where: [['date', '>=', addDays(today(), -60)]] }, (a) => { S.blocks = a; loaded('blocks'); }, err('blocks')));
   sub('products', db.watch('products', {}, (a) => { S.products = a; loaded('products'); }, err('products')));
 
@@ -154,6 +158,19 @@ function startSubscriptions() {
     sub('finance', db.watch('finance', { where: [['date', '>=', S.since]] }, (a) => { S.finance = a; loaded('finance'); }, err('finance')));
     sub('financePending', db.watch('finance', { where: [['status', '==', 'pendente']] }, (a) => { S.financePending = a; loaded('financePending'); }, err('financePending')));
     sub('bills', db.watch('bills', {}, (a) => { S.bills = a; loaded('bills'); billsTick(); }, err('bills')));
+  }
+  if (c('stock')) sub('stockLog', db.watch('stockLog', { where: [['date', '>=', addDays(today(), -90)]] }, (a) => { S.stockLog = a; loaded('stockLog'); }, err('stockLog')));
+  if (c('finance')) sub('proofs', db.watch('proofs', { where: [['status', '==', 'pendente']] }, (a) => { S.proofs = a; loaded('proofs'); renderNav(); }, err('proofs')));
+  // caixa do dia: a admin vê todos; quem recebe vê o próprio
+  sub('cashDays', db.watch('cashDays', { where: [['date', '>=', addDays(today(), -60)]] }, (a) => { S.cashDays = a; loaded('cashDays'); }, err('cashDays')));
+  if (c('finance')) {
+    sub('cash', db.watch('cash', { where: [['date', '>=', addDays(today(), -60)]] }, (a) => { S.cash = a; loaded('cash'); }, err('cash')));
+    sub('cashMoves', db.watch('cashMoves', { where: [['date', '>=', addDays(today(), -60)]] }, (a) => { S.cashMoves = a; loaded('cashMoves'); }, err('cashMoves')));
+    sub('sales', db.watch('sales', { where: [['date', '>=', S.since]] }, (a) => { S.sales = a; loaded('sales'); }, err('sales')));
+  } else if (c('checkout')) {
+    sub('cash', db.watch('cash', { where: [['uid', '==', S.user.uid]] }, (a) => { S.cash = a; loaded('cash'); }, err('cash')));
+    sub('cashMoves', db.watch('cashMoves', { where: [['uid', '==', S.user.uid]] }, (a) => { S.cashMoves = a; loaded('cashMoves'); }, err('cashMoves')));
+    sub('finance', db.watch('finance', { where: [['by', '==', S.user.uid]] }, (a) => { S.finance = a; loaded('finance'); }, err('finance')));
   }
   if (c('team') || c('finance')) {
     sub('payouts', db.watch('payouts', {}, (a) => { S.payouts = a; loaded('payouts'); }, err('payouts')));
@@ -223,10 +240,34 @@ async function linkOrphans() {
         byPhone.set(c.phone, c);
         ops.push({ op: 'set', path: 'clients', id, data: { ...c, id: undefined, ...(a.clientBirthday ? { birthday: a.clientBirthday } : {}) } });
       }
-      ops.push({ op: 'update', path: 'appointments', id: a.id, data: { clientId: c.id } });
+      // cliente reconhecida pelo número na página pública chega como "Ana B.": usa o nome do cadastro
+      ops.push({ op: 'update', path: 'appointments', id: a.id, data: { clientId: c.id, ...(c.name && c.name !== a.clientName && /^\S+ \S\.$/.test(a.clientName || '') ? { clientName: c.name } : {}) } });
     }
     await S.db.batch(ops.map((o) => (o.data && 'id' in o.data ? { ...o, data: Object.fromEntries(Object.entries(o.data).filter(([k]) => k !== 'id')) } : o)));
   } catch (e) { console.warn('linkOrphans', e); } finally { linking = false; }
+}
+
+// Perfil mínimo público por telefone (clientIndex/{tel}): primeiro nome + inicial e data da ficha.
+// Assim a página de agendamento cumprimenta "Olá, Ana B.!" sem expor mais nada da cliente.
+let profBusy = false;
+async function syncProfiles() {
+  if (profBusy || !app.can('clients') || !S.loaded.has('clients')) return;
+  const key = `jz_prof_${S.user?.uid}`; let done = {};
+  try { done = JSON.parse(localStorage.getItem(key) || '{}'); } catch {}
+  const ops = [];
+  for (const c of S.clients) {
+    if (!c.phone) continue;
+    const parts = String(c.name || '').trim().split(/\s+/);
+    const prof = { first: parts[0] || '', initial: (parts.length > 1 ? parts[parts.length - 1][0] : '').toUpperCase(), anamnesisAt: c.anamnesis?.updatedAt || 0 };
+    const sig = `${prof.first}|${prof.initial}|${prof.anamnesisAt}`;
+    if (done[c.phone] === sig) continue;
+    ops.push({ op: 'set', path: 'clientIndex', id: c.phone, data: { ...prof, updatedAt: Date.now() }, merge: true });
+    done[c.phone] = sig;
+    if (ops.length >= (S.demo ? 2000 : 200)) break;
+  }
+  if (!ops.length) return;
+  profBusy = true;
+  try { await S.db.batch(ops); localStorage.setItem(key, JSON.stringify(done)); } catch (e) { console.warn('perfis', e?.code || e); } finally { profBusy = false; }
 }
 
 // Fichas de anamnese preenchidas online: anexa à cliente pelo WhatsApp
@@ -276,7 +317,8 @@ async function sweepExpiredDeposits() {
 // Telas: login, primeira configuração, erro
 // ---------------------------------------------------------------------------
 const root = () => document.getElementById('root');
-function hideSplash() { document.getElementById('splash')?.remove(); }
+const INTRO = intro({ name: BRAND.name || 'July Zanin', sub: 'Beauty Studio', key: 'jz_intro_app' });
+function hideSplash() { document.getElementById('splash')?.remove(); INTRO.done(); }
 
 function showLogin() {
   hideSplash();
@@ -398,12 +440,14 @@ function showShell() {
           <button class="icon-btn menu-btn" id="menu-btn" aria-label="Abrir menu">${icon('menu', 22)}</button>
           <div class="grow"><h1 id="v-title"></h1><div class="sub" id="v-sub"></div></div>
           <div class="actions" id="v-actions"></div>
+          <button class="icon-btn help-btn hidden" id="tour-btn" title="Rever o tour desta tela" aria-label="Rever o tour desta tela">?</button>
         </header>
         <main class="page" id="view" tabindex="-1"></main>
       </div>
       <nav class="bottom-nav" id="bnav" aria-label="Atalhos"></nav>
     </div>`;
   document.getElementById('menu-btn').onclick = () => document.getElementById('app').classList.toggle('nav-open');
+  document.getElementById('tour-btn').onclick = () => screenTour(app, current?.id);
   document.getElementById('scrim').onclick = () => document.getElementById('app').classList.remove('nav-open');
   document.getElementById('demo-reset')?.addEventListener('click', async () => {
     if (!(await confirmDialog({ title: 'Restaurar demonstração', text: 'Apaga tudo o que você mexeu e volta aos dados de exemplo.', ok: 'Restaurar' }))) return;
@@ -471,7 +515,8 @@ function renderView(scrollTop = false) {
   const params = Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || ''));
   let v = VIEWS.find((x) => x.id === id) || vInicio;
   if (!allowed(v)) v = vInicio;
-  if (current !== v) { current = v; scrollTop = true; }
+  let fresh = false;
+  if (current !== v) { current = v; scrollTop = true; fresh = true; }
   document.getElementById('v-title').textContent = v.title;
   const sub = document.getElementById('v-sub'); sub.textContent = v.subtitle ? v.subtitle(app) : '';
   // preserva foco/cursor durante re-renderização em tempo real
@@ -494,6 +539,8 @@ function renderView(scrollTop = false) {
   for (const [k, t, l] of scrollers) { const s = el.querySelector(`[data-keep-scroll="${k}"]`); if (s) { s.scrollTop = t; s.scrollLeft = l; } }
   if (focusId) { const f = document.getElementById(focusId); if (f) { f.focus(); if (selStart != null) try { f.setSelectionRange(selStart, selStart); } catch {} } }
   if (scrollTop) window.scrollTo(0, 0);
+  if (fresh) { el.classList.remove('fx-view'); void el.offsetWidth; el.classList.add('fx-view'); stagger(el, '.kpis > .kpi, .dash-grid > .card', { step: 40, max: 10 }); }
+  document.getElementById('tour-btn')?.classList.toggle('hidden', locked(v) || !hasScreenTour(app, v.id));
   renderNav();
   document.getElementById('app')?.classList.remove('nav-open');
 }

@@ -1,29 +1,32 @@
 // Página pública de agendamento (sem login)
 import { initData, friendlyError } from './data.js';
 import { BRAND, DEFAULT_PLAN } from './config.js';
+import { intro, confetti, stagger, ripple } from './fx.js';
 import { resolvePlan } from './plans.js';
 import { DEFAULT_SALON } from './defaults.js';
 import { seedDemo } from './demo-seed.js';
 import {
-  esc, money, fmtDuration, today, addDays, parseYmd, DOW_SHORT, MONTHS, fmtDate, toMin, toHHMM, phoneKey, phoneValid, phoneFmt, maskPhoneInput,
+  esc, money, fmtDuration, today, addDays, parseYmd, DOW_SHORT, MONTHS, fmtDate, toMin, toHHMM, phoneKey, phoneValid, phoneFmt, maskPhoneInput, nameProblem, nameClean,
   sortBy, groupBy, firstName, waLink, DOW, registerSW, norm,
 } from './util.js';
 import { icon, toast, busy, confirmDialog, copyText, avatar } from './ui.js';
-import { freeStarts, lockCreateOps, lockIdsFor, roundDuration, hoursFor } from './schedule.js';
+import { freeStarts, freeAt, lockCreateOps, lockIdsFor, roundDuration, hoursFor } from './schedule.js';
 import { depositFor, pixPayload } from './pix.js';
 import { qrSvg } from './qr.js';
 import { anamnesisFields, bindAnamnesis, readAnamnesis } from './anamnese.js';
 
 
-const S = { db: null, salon: DEFAULT_SALON, pros: [], services: [], step: 'servico', svc: null, pro: null, date: null, time: null, slots: {}, view: 'novo', result: null, plan: resolvePlan(null, DEFAULT_PLAN) };
+const S = { db: null, salon: DEFAULT_SALON, pros: [], services: [], step: 'servico', cart: [], picks: {}, chain: null, date: null, time: null, slots: {}, view: 'novo', result: null, plan: resolvePlan(null, DEFAULT_PLAN) };
 const root = () => document.getElementById('app');
 const PHONE_KEY = 'jz_last_phone';
 
 function bookingUrl() { return BRAND.bookingUrl || location.href.split('#')[0]; }
 
+const INTRO = intro({ name: BRAND.name || 'July Zanin', sub: 'Beauty Studio', key: 'jz_intro_bk' });
 async function boot() {
   const { db, auth, demo } = await initData();
   S.db = db; S.demo = demo;
+  try { localStorage.removeItem('jz_client'); localStorage.removeItem(PHONE_KEY); } catch {} // não guarda dados da cliente no aparelho (pode ser compartilhado)
   if (demo && db.store.isEmpty()) seedDemo(db, auth);
   // só redesenha quando algo realmente mudou, e nunca no meio de um formulário (não apaga o que a cliente digitou)
   const sig = {};
@@ -38,9 +41,9 @@ async function boot() {
   db.watchDoc('settings', 'salon', (d) => { const v = { ...DEFAULT_SALON, ...(d || {}) }; if (!changed('salon', v)) return; S.salon = v; document.title = `Agendar — ${S.salon.name}`; soft(); });
   db.watch('professionals', {}, (l) => { const v = l.filter((p) => p.active !== false && p.bookable !== false); if (!changed('pros', v)) return; S.pros = v; soft(); });
   db.watch('services', {}, (l) => { const v = l.filter((s) => s.active !== false && s.online !== false); if (!changed('svcs', v)) return; S.services = v; soft(); });
-  if (location.hash === '#meus') S.view = 'meus';
+  if (location.hash === '#meus' || location.hash.startsWith('#h=')) S.view = 'meus';
   if (location.hash === '#ficha') S.view = 'ficha';
-  window.addEventListener('hashchange', () => { const h = location.hash; if (h === '#ficha' || h === '#meus') { S.view = h.slice(1); render(); } });
+  window.addEventListener('hashchange', () => { const h = location.hash; if (h === '#ficha' || h === '#meus') { S.view = h.slice(1); render(); } else if (h.startsWith('#h=')) { S.view = 'meus'; render(); } });
 }
 
 // ---------------------------------------------------------------------------
@@ -56,14 +59,46 @@ async function loadSlots(from, to) {
   S.slots[key] = map;
   return map;
 }
-function availability(map, date) {
-  const pros = S.pro === 'any' ? prosFor(S.svc) : [S.pros.find((p) => p.id === S.pro)].filter(Boolean);
-  const out = new Map(); // time -> [proIds]
-  for (const p of pros) {
-    const free = freeStarts({ pro: p, date, duration: S.svc.duration, busy: map[`${p.id}|${date}`] || new Set(), salon: S.salon, step: Number(S.salon.bookingStep) || 30, minAdvanceMin: Number(S.salon.minAdvanceMin) || 0 });
-    for (const t of free) { if (!out.has(t)) out.set(t, []); out.get(t).push(p.id); }
+// ---------------------------------------------------------------------------
+// Carrinho: a cliente pode marcar vários serviços; horários saem em sequência.
+// ---------------------------------------------------------------------------
+const cart = () => S.cart.map((id) => S.services.find((s) => s.id === id)).filter(Boolean);
+const cartDur = () => cart().reduce((t, s) => t + (Number(s.duration) || 30), 0);
+const cartPrice = () => cart().reduce((t, s) => t + (Number(s.price) || 0), 0);
+const cartFrom = () => cart().some((s) => s.priceFrom);
+const cartLabel = () => cart().map((s) => s.name).join(' + ');
+function resetWhen() { S.date = null; S.time = null; S.chain = null; }
+function setCart(ids) { S.cart = ids; for (const k of Object.keys(S.picks)) if (!ids.includes(k)) delete S.picks[k]; resetWhen(); }
+
+/** Encadeia os serviços a partir de "start": cada um começa quando o anterior termina. */
+function chainAt(map, date, start) {
+  const step = (S.salon && Number(S.salon.minAdvanceMin)) || 0;
+  let cur = toMin(start); const out = []; const used = {};
+  for (const svc of cart()) {
+    const pick = S.picks[svc.id] || 'any';
+    let cands = pick === 'any' ? prosFor(svc) : [proById(pick)].filter(Boolean);
+    const prev = out[out.length - 1]?.proId;
+    // mantém a mesma profissional quando dá (cliente não troca de cadeira à toa); senão, a com menos horários ocupados
+    cands = cands.slice().sort((a, b) => (b.id === prev) - (a.id === prev) || ((map[`${a.id}|${date}`]?.size || 0) + (used[a.id] || 0)) - ((map[`${b.id}|${date}`]?.size || 0) + (used[b.id] || 0)));
+    const t = toHHMM(cur); const dur = Number(svc.duration) || 30;
+    const p = cands.find((pr) => freeAt({ pro: pr, date, start: t, duration: dur, busy: map[`${pr.id}|${date}`] || new Set(), salon: S.salon, minAdvanceMin: step }));
+    if (!p) return null;
+    out.push({ svc, proId: p.id, start: t, end: toHHMM(cur + dur), duration: dur });
+    used[p.id] = (used[p.id] || 0) + dur / 15;
+    cur += roundDuration(dur);
   }
-  return new Map([...out].sort((a, b) => a[0].localeCompare(b[0])));
+  return out;
+}
+function availability(map, date) {
+  const step = Number(S.salon.bookingStep) || 30;
+  const first = cart()[0]; if (!first) return new Map();
+  const pick = S.picks[first.id] || 'any';
+  const pros = pick === 'any' ? prosFor(first) : [proById(pick)].filter(Boolean);
+  const starts = new Set();
+  for (const p of pros) for (const t of freeStarts({ pro: p, date, duration: first.duration, busy: map[`${p.id}|${date}`] || new Set(), salon: S.salon, step, minAdvanceMin: Number(S.salon.minAdvanceMin) || 0 })) starts.add(t);
+  const out = new Map();
+  for (const t of [...starts].sort()) { const c = cart().length === 1 && pick !== 'any' ? [{ svc: first, proId: pick, start: t, end: toHHMM(toMin(t) + Number(first.duration || 30)), duration: Number(first.duration) || 30 }] : chainAt(map, date, t); if (c) out.set(t, c); }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -89,11 +124,12 @@ function todayHours() {
 const nowMinutes = () => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); };
 
 function render() {
+  INTRO.done();
   const s = S.salon;
   const ig = (s.instagram || '').replace('@', '');
   const hrs = S.pros.length ? todayHours() : null;
   const flow = S.view === 'novo' && s.publicBookingOn !== false && S.plan.has('online') && S.step !== 'ok';
-  document.body.classList.toggle('has-bar', flow && !!S.svc);
+  document.body.classList.toggle('has-bar', flow && S.cart.length > 0);
   root().innerHTML = `
     <div class="bk-top"><div class="in">
       <a class="mini" href="#" data-home><span class="mini-logo">${s.logo ? `<img src="${esc(s.logo)}" alt="">` : esc(initials(s.name || BRAND.name))}</span><b>${esc(s.name || BRAND.name)}</b></a>
@@ -150,57 +186,66 @@ function stepper() {
 function drawSide() {
   const side = document.getElementById('side'); const bar = document.getElementById('bar');
   if (!side && !bar) return;
-  const svc = S.svc; const pro = S.step === 'dados' || S.time ? proById(S.assigned || S.pro) : proById(S.pro);
-  const dep = svc ? depositInfo() : null;
-  const cta = S.step === 'horario' && S.time ? { label: 'Continuar', act: () => go('dados') } : S.step === 'dados' ? { label: dep ? `Reservar e pagar sinal` : 'Confirmar agendamento', act: 'submit' } : null;
-  const when = S.date && S.time ? `${fmtDate(S.date, { long: true })} · ${S.time}${svc ? `–${toHHMM(toMin(S.time) + (Number(svc.duration) || 30))}` : ''}` : '';
+  const items = cart(); const n = items.length;
+  const dep = n ? depositInfo() : null;
+  const cta = S.step === 'servico' && n ? { label: 'Continuar', act: () => go('profissional') }
+    : S.step === 'profissional' && n && items.every((s) => S.picks[s.id]) ? { label: 'Ver horários', act: () => go('horario') }
+    : S.step === 'horario' && S.time ? { label: 'Continuar', act: () => go('dados') }
+    : S.step === 'dados' ? { label: dep ? 'Reservar e pagar sinal' : 'Confirmar agendamento', act: 'submit' } : null;
+  const end = S.chain ? S.chain[S.chain.length - 1].end : '';
+  const when = S.date && S.time ? `${fmtDate(S.date, { long: true })} · ${S.time}${end ? `–${end}` : ''}` : '';
+  const proLine = (svc) => { const c = S.chain?.find((x) => x.svc.id === svc.id); const id = c?.proId || (S.picks[svc.id] !== 'any' ? S.picks[svc.id] : null); return id ? proById(id)?.name : S.picks[svc.id] === 'any' ? 'Qualquer profissional' : ''; };
   if (side) {
     side.innerHTML = `<div class="side-card">
       <div class="side-h">Seu agendamento</div>
-      ${svc ? `<div class="side-row"><span class="ic-b">${icon('scissors', 18)}</span><div class="grow"><b>${esc(svc.name)}</b><small>${fmtDuration(svc.duration)}</small></div><b class="nowrap">${svc.priceFrom ? '<small>a partir de</small> ' : ''}${money(svc.price)}</b></div>` : `<p class="side-empty">Escolha um serviço para começar.</p>`}
-      ${svc && S.pro ? `<div class="side-row">${proAvatar(S.pro === 'any' && !S.time ? null : pro, 36)}<div class="grow"><b>${esc(S.pro === 'any' && !S.time ? 'Qualquer profissional' : pro?.name || '')}</b><small>${esc(S.pro === 'any' && !S.time ? 'a primeira disponível' : pro?.title || '')}</small></div></div>` : ''}
+      ${n ? items.map((svc) => `<div class="side-row"><span class="ic-b">${icon('scissors', 18)}</span><div class="grow"><b>${esc(svc.name)}</b><small>${fmtDuration(svc.duration)}${proLine(svc) ? ` · ${esc(proLine(svc))}` : ''}${S.chain ? ` · ${S.chain.find((x) => x.svc.id === svc.id)?.start || ''}` : ''}</small></div><b class="nowrap">${svc.priceFrom ? '<small>a partir de</small> ' : ''}${money(svc.price)}</b>${S.step === 'servico' ? `<button class="icon-btn sm" data-rm="${svc.id}" aria-label="Tirar ${esc(svc.name)}">${icon('x', 15)}</button>` : ''}</div>`).join('') : `<p class="side-empty">Escolha um ou mais serviços para começar.</p>`}
       ${when ? `<div class="side-row"><span class="ic-b">${icon('calendar', 18)}</span><div class="grow"><b>${esc(when)}</b></div></div>` : ''}
-      ${svc ? `<div class="side-total"><span>Total</span><b>${svc.priceFrom ? 'a partir de ' : ''}${money(svc.price)}</b></div>${dep ? `<div class="side-dep">${icon('pix', 14)} Sinal de ${money(dep.amount)} para garantir o horário</div>` : ''}` : ''}
+      ${n ? `<div class="side-total"><span>Total${n > 1 ? ` · ${fmtDuration(cartDur())}` : ''}</span><b>${cartFrom() ? 'a partir de ' : ''}${money(cartPrice())}</b></div>${dep ? `<div class="side-dep">${icon('pix', 14)} Sinal de ${money(dep.amount)} para garantir o horário</div>` : ''}` : ''}
       ${cta ? `<button class="btn btn-primary btn-lg btn-block" data-cta>${cta.label}</button>` : ''}
     </div>
     ${S.salon.cancelMinHours ? `<p class="side-note">${icon('info', 13)} Cancelamento grátis até ${S.salon.cancelMinHours}h antes, pelo próprio link.</p>` : ''}`;
   }
   if (bar) {
-    bar.innerHTML = svc ? `<div class="in"><div class="grow"><b class="ellipsis">${esc(svc.name)}</b><small class="ellipsis">${when ? esc(when) : `${fmtDuration(svc.duration)} · ${svc.priceFrom ? 'a partir de ' : ''}${money(svc.price)}`}</small></div>${cta ? `<button class="btn btn-primary btn-lg" data-cta>${cta.label}</button>` : `<b class="nowrap">${money(svc.price)}</b>`}</div>` : '';
+    bar.innerHTML = n ? `<div class="in"><div class="grow"><b class="ellipsis">${n > 1 ? `${n} serviços` : esc(items[0].name)}</b><small class="ellipsis">${when ? esc(when) : `${fmtDuration(cartDur())} · ${cartFrom() ? 'a partir de ' : ''}${money(cartPrice())}`}</small></div>${cta ? `<button class="btn btn-primary btn-lg" data-cta>${cta.label}</button>` : `<b class="nowrap">${money(cartPrice())}</b>`}</div>` : '';
+    document.body.classList.toggle('has-bar', !!n);
   }
   document.querySelectorAll('[data-cta]').forEach((b) => b.onclick = (e) => {
     if (cta.act === 'submit') { const f = document.getElementById('f'); if (f) busy(e.currentTarget, () => submit(f)); }
     else cta.act();
   });
+  side?.querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => { setCart(S.cart.filter((x) => x !== b.dataset.rm)); render(); });
 }
 
 const stage = () => document.getElementById('stage');
 function go(step) {
+  if (step !== 'servico' && !S.cart.length) step = 'servico';
   S.step = step; render();
   const top = document.querySelector('.bk-main'); const y = top ? top.getBoundingClientRect().top + window.scrollY - 70 : 0;
   window.scrollTo({ top: Math.max(0, Math.min(window.scrollY, y)), behavior: 'smooth' });
 }
 
 // ---------------------------------------------------------------------------
-// 1. Serviço
+// 1. Serviços (pode escolher vários)
 // ---------------------------------------------------------------------------
 function stepService() {
   const svcs = S.services.filter((s) => prosFor(s).length);
   const groups = [...groupBy(sortBy(svcs, 'category', 'order', 'name'), (s) => s.category || 'Serviços')];
   stage().innerHTML = `<div class="bk-card step-in">
-    <div class="bk-h"><h2>Qual serviço você quer?</h2><p>Escolha um para ver profissionais e horários.</p></div>
+    <div class="bk-h"><h2>Quais serviços você quer?</h2><p>Toque para escolher. Pode marcar mais de um, que a gente organiza os horários em sequência.</p></div>
     ${svcs.length > 6 ? `<div class="search">${icon('search', 18)}<input id="q" type="search" placeholder="Buscar serviço" autocomplete="off" aria-label="Buscar serviço"></div>` : ''}
     ${groups.length > 1 ? `<div class="cats" id="cats">${groups.map(([cat], i) => `<button data-cat="${i}" class="${i === 0 ? 'on' : ''}">${esc(cat)}</button>`).join('')}</div>` : ''}
-    <div id="svc-list">${svcs.length ? groups.map(([cat, list], i) => `<section class="svc-sec" id="cat-${i}"><h3 class="cat-title">${esc(cat)}<span>${list.length}</span></h3>${list.map((s) => `<button class="svc ${S.svc?.id === s.id ? 'sel' : ''}" data-svc="${s.id}" data-name="${esc(norm(s.name + ' ' + (s.category || '')))}">
-      <div class="grow"><b>${esc(s.name)}</b>${s.description ? `<p>${esc(s.description)}</p>` : ''}<span class="meta">${icon('clock', 13)} ${fmtDuration(s.duration)}${depositInfo(s) ? ` · ${icon('pix', 13)} sinal ${money(depositInfo(s).amount)}` : ''}</span></div>
-      <div class="price">${s.priceFrom ? '<small>a partir de</small>' : ''}${money(s.price)}</div><span class="add" aria-hidden="true">${icon(S.svc?.id === s.id ? 'check' : 'plus', 18)}</span></button>`).join('')}</section>`).join('') : '<p class="muted center">Nenhum serviço disponível online no momento.</p>'}
+    <div id="svc-list">${svcs.length ? groups.map(([cat, list], i) => `<section class="svc-sec" id="cat-${i}"><h3 class="cat-title">${esc(cat)}<span>${list.length}</span></h3>${list.map((s) => { const on = S.cart.includes(s.id); return `<button class="svc ${on ? 'sel' : ''}" data-svc="${s.id}" aria-pressed="${on}" data-name="${esc(norm(s.name + ' ' + (s.category || '')))}">
+      <div class="grow"><b>${esc(s.name)}</b>${s.description ? `<p>${esc(s.description)}</p>` : ''}<span class="meta"><span>${icon('clock', 13)} ${fmtDuration(s.duration)}</span>${depositInfo([s]) ? `<span>${icon('pix', 13)} sinal ${money(depositInfo([s]).amount)}</span>` : ''}${needsIntake([s]) ? `<span>${icon('clipboard', 13)} pede ficha</span>` : ''}</span></div>
+      <div class="price">${s.priceFrom ? '<small>a partir de</small>' : ''}${money(s.price)}</div><span class="add" aria-hidden="true">${icon(on ? 'check' : 'plus', 18)}</span></button>`; }).join('')}</section>`).join('') : '<p class="muted center">Nenhum serviço disponível online no momento.</p>'}
       <p class="muted center hidden" id="none">Nenhum serviço encontrado.</p></div></div>`;
-  stage().querySelectorAll('[data-svc]').forEach((b) => b.onclick = () => {
-    const svc = S.services.find((s) => s.id === b.dataset.svc);
-    if (S.svc?.id !== svc.id) { S.pro = null; S.date = null; S.time = null; S.assigned = null; }
-    S.svc = svc;
-    b.classList.add('sel');
-    setTimeout(() => go('profissional'), 140);
+  if (!S._fxSvc) { S._fxSvc = true; stagger(stage(), '.svc', { step: 28, max: 16 }); }
+  stage().querySelectorAll('[data-svc]').forEach((b) => b.onclick = (ev) => {
+    ripple(b, ev); b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop');
+    const id = b.dataset.svc; const on = !S.cart.includes(id);
+    setCart(on ? [...S.cart, id] : S.cart.filter((x) => x !== id));
+    b.classList.toggle('sel', on); b.setAttribute('aria-pressed', on); b.querySelector('.add').innerHTML = icon(on ? 'check' : 'plus', 18);
+    drawSide();
+    const bar = document.getElementById('bar'); if (bar && on) { bar.classList.remove('pulse'); void bar.offsetWidth; bar.classList.add('pulse'); }
   });
   const q = stage().querySelector('#q');
   if (q) q.oninput = () => {
@@ -217,30 +262,49 @@ function stepService() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Profissional (sempre aparece: a cliente vê com quem vai ser atendida)
+// 2. Profissional (sempre aparece). Vários serviços: a mesma para tudo ou uma por serviço.
 // ---------------------------------------------------------------------------
 async function stepPro() {
-  const pros = prosFor(S.svc);
+  const items = cart();
+  if (items.length === 1) return stepProSingle(items[0]);
+  const common = S.pros.filter((p) => items.every((s) => (s.professionalIds || []).includes(p.id)));
+  const allAny = items.every((s) => S.picks[s.id] === 'any');
+  const same = common.find((p) => items.every((s) => S.picks[s.id] === p.id));
+  stage().innerHTML = `<div class="bk-card step-in">
+    <button class="back" data-goto="servico">${icon('chevL', 16)} Trocar serviços</button>
+    <div class="bk-h"><h2>Com quem você quer ser atendida?</h2><p>${items.length} serviços · ${fmtDuration(cartDur())}</p></div>
+    ${common.length ? `<div class="label mb">Uma profissional para tudo</div><div class="pros pros-sm">${common.map((p) => `<button class="pro ${same?.id === p.id ? 'sel' : ''}" data-all="${p.id}">${proAvatar(p, 52)}<b>${esc(firstName(p.name))}</b><small>${esc(p.title || '')}</small></button>`).join('')}</div>` : ''}
+    <button class="opt any-all ${allAny ? 'sel' : ''}" data-all="any">${proAvatar(null, 36)}<div class="grow"><b>Tanto faz, quero o primeiro horário</b><span>A gente escolhe quem estiver livre em sequência</span></div>${allAny ? icon('check', 18) : ''}</button>
+    <div class="label mt mb">Ou escolha por serviço</div>
+    <div class="per-svc">${items.map((s) => `<div class="ps-row"><div class="ps-h"><b>${esc(s.name)}</b><small>${fmtDuration(s.duration)}</small></div><div class="ps-chips">
+      <button class="chip ${S.picks[s.id] === 'any' ? 'on' : ''}" data-ps="${s.id}" data-p="any">Qualquer</button>
+      ${prosFor(s).map((p) => `<button class="chip ${S.picks[s.id] === p.id ? 'on' : ''}" data-ps="${s.id}" data-p="${p.id}"><span class="dot" style="--c:${p.color || '#E07A9B'}"></span>${esc(firstName(p.name))}</button>`).join('')}</div></div>`).join('')}</div></div>`;
+  stage().querySelectorAll('[data-goto]').forEach((b) => b.onclick = () => go(b.dataset.goto));
+  stage().querySelectorAll('[data-all]').forEach((b) => b.onclick = () => { for (const s of items) S.picks[s.id] = b.dataset.all; resetWhen(); setTimeout(() => go('horario'), 120); });
+  stage().querySelectorAll('[data-ps]').forEach((b) => b.onclick = () => { S.picks[b.dataset.ps] = b.dataset.p; resetWhen(); stepPro(); drawSide(); });
+}
+async function stepProSingle(svc) {
+  const pros = prosFor(svc);
   const any = S.salon.allowAnyPro !== false && pros.length > 1;
+  const cur = S.picks[svc.id];
   stage().innerHTML = `<div class="bk-card step-in">
     <button class="back" data-goto="servico">${icon('chevL', 16)} Trocar serviço</button>
-    <div class="bk-h"><h2>Com quem você quer agendar?</h2><p>${esc(S.svc.name)} · ${fmtDuration(S.svc.duration)}</p></div>
+    <div class="bk-h"><h2>Com quem você quer agendar?</h2><p>${esc(svc.name)} · ${fmtDuration(svc.duration)}</p></div>
     <div class="pros">
-      ${any ? `<button class="pro any-card ${S.pro === 'any' ? 'sel' : ''}" data-pro="any">${proAvatar(null, 64)}<b>Qualquer profissional</b><small>Mais horários disponíveis</small><span class="next" data-next="any"><span class="sk"></span></span></button>` : ''}
-      ${pros.map((p) => `<button class="pro ${S.pro === p.id ? 'sel' : ''}" data-pro="${p.id}">${proAvatar(p, 64)}<b>${esc(p.name)}</b><small>${esc(p.title || '')}</small><span class="next" data-next="${p.id}"><span class="sk"></span></span></button>`).join('')}
+      ${any ? `<button class="pro any-card ${cur === 'any' ? 'sel' : ''}" data-pro="any">${proAvatar(null, 64)}<b>Qualquer profissional</b><small>Mais horários disponíveis</small><span class="next" data-next="any"><span class="sk"></span></span></button>` : ''}
+      ${pros.map((p) => `<button class="pro ${cur === p.id ? 'sel' : ''}" data-pro="${p.id}">${proAvatar(p, 64)}<b>${esc(p.name)}</b><small>${esc(p.title || '')}</small><span class="next" data-next="${p.id}"><span class="sk"></span></span></button>`).join('')}
     </div></div>`;
   stage().querySelectorAll('[data-goto]').forEach((b) => b.onclick = () => go(b.dataset.goto));
   stage().querySelectorAll('[data-pro]').forEach((b) => b.onclick = () => {
-    if (S.pro !== b.dataset.pro) { S.date = null; S.time = null; S.assigned = null; }
-    S.pro = b.dataset.pro; b.classList.add('sel');
+    if (S.picks[svc.id] !== b.dataset.pro) resetWhen();
+    S.picks[svc.id] = b.dataset.pro; b.classList.add('sel');
     setTimeout(() => go('horario'), 140);
   });
-  // próximo horário de cada profissional (ajuda a decidir)
   const days = windowDays();
   try {
     const map = await loadSlots(days[0], days[days.length - 1]);
     if (S.step !== 'profissional') return;
-    const first = (ids) => { for (const d of days) { let best = null; for (const id of ids) { const p = proById(id); const t = freeStarts({ pro: p, date: d, duration: S.svc.duration, busy: map[`${id}|${d}`] || new Set(), salon: S.salon, step: Number(S.salon.bookingStep) || 30, minAdvanceMin: Number(S.salon.minAdvanceMin) || 0 })[0]; if (t && (!best || t < best)) best = t; } if (best) return { d, t: best }; } return null; };
+    const first = (ids) => { for (const d of days) { let best = null; for (const id of ids) { const p = proById(id); const t = freeStarts({ pro: p, date: d, duration: svc.duration, busy: map[`${id}|${d}`] || new Set(), salon: S.salon, step: Number(S.salon.bookingStep) || 30, minAdvanceMin: Number(S.salon.minAdvanceMin) || 0 })[0]; if (t && (!best || t < best)) best = t; } if (best) return { d, t: best }; } return null; };
     const label = (r) => r ? `${icon('clock', 12)} ${r.d === today() ? 'Hoje' : r.d === addDays(today(), 1) ? 'Amanhã' : `${DOW_SHORT[parseYmd(r.d).getDay()]} ${parseYmd(r.d).getDate()}`}, ${r.t}` : 'Sem horários';
     stage().querySelectorAll('[data-next]').forEach((el) => { const id = el.dataset.next; const r = first(id === 'any' ? pros.map((p) => p.id) : [id]); el.innerHTML = label(r); el.classList.toggle('none', !r); });
   } catch { stage().querySelectorAll('[data-next]').forEach((el) => el.remove()); }
@@ -250,10 +314,13 @@ async function stepPro() {
 // 3. Dia e horário
 // ---------------------------------------------------------------------------
 async function stepTime() {
-  const pro = S.pro === 'any' ? null : proById(S.pro);
+  const items = cart();
+  if (!items.every((s) => S.picks[s.id])) return go('profissional');
+  const ids = [...new Set(items.map((s) => S.picks[s.id]))];
+  const pro = ids.length === 1 && ids[0] !== 'any' ? proById(ids[0]) : null;
   stage().innerHTML = `<div class="bk-card step-in">
     <button class="back" data-goto="profissional">${icon('chevL', 16)} Trocar profissional</button>
-    <div class="bk-h with-av">${proAvatar(pro, 46)}<div><h2>Escolha o dia e o horário</h2><p>${esc(S.svc.name)} com ${esc(pro?.name || 'qualquer profissional')}</p></div></div>
+    <div class="bk-h with-av">${proAvatar(pro, 46)}<div><h2>Escolha o dia e o horário</h2><p>${esc(cartLabel())}${pro ? ` com ${esc(pro.name)}` : ''}${items.length > 1 ? ` · ${fmtDuration(cartDur())} no total` : ''}</p></div></div>
     <div id="days"><div class="sk-days">${'<span class="sk"></span>'.repeat(7)}</div></div>
     <div id="times"><div class="sk-times">${'<span class="sk"></span>'.repeat(8)}</div></div></div>`;
   stage().querySelectorAll('[data-goto]').forEach((b) => b.onclick = () => go(b.dataset.goto));
@@ -262,126 +329,188 @@ async function stepTime() {
   try { map = await loadSlots(days[0], days[days.length - 1]); }
   catch (e) { stage().querySelector('#days').innerHTML = `<div class="alert err">${icon('alert')} Não foi possível carregar os horários. ${esc(friendlyError(e))}</div>`; stage().querySelector('#times').innerHTML = ''; return; }
   if (S.step !== 'horario') return;
-  const avail = Object.fromEntries(days.map((d) => [d, availability(map, d)]));
-  const firstDay = days.find((d) => avail[d].size);
-  if (!S.date || !avail[S.date]?.size) S.date = firstDay || days[0];
+  const avail = {}; const av = (d) => (avail[d] ||= availability(map, d));
+  const firstDay = days.find((d) => av(d).size);
+  if (!S.date || !av(S.date)?.size) S.date = firstDay || days[0];
   const drawDays = () => {
     const m = parseYmd(S.date);
     stage().querySelector('#days').innerHTML = `
-      ${firstDay && !S.time ? `<button class="quick" data-quick>${icon('sparkle', 16)} <span>Primeiro horário livre: <b>${firstDay === today() ? 'hoje' : firstDay === addDays(today(), 1) ? 'amanhã' : fmtDate(firstDay, { short: true })} às ${[...avail[firstDay].keys()][0]}</b></span></button>` : ''}
+      ${firstDay && !S.time ? `<button class="quick" data-quick>${icon('sparkle', 16)} <span>Primeiro horário livre: <b>${firstDay === today() ? 'hoje' : firstDay === addDays(today(), 1) ? 'amanhã' : fmtDate(firstDay, { short: true })} às ${[...av(firstDay).keys()][0]}</b></span></button>` : ''}
       <div class="cal-h"><b>${MONTHS[m.getMonth()]} ${m.getFullYear()}</b><div><button class="icon-btn sm" data-scroll="-1" aria-label="Dias anteriores">${icon('chevL')}</button><button class="icon-btn sm" data-scroll="1" aria-label="Próximos dias">${icon('chevR')}</button></div></div>
-      <div class="days" id="days-strip">${days.map((d) => { const n = avail[d].size; const dt = parseYmd(d); return `<button class="day ${d === S.date ? 'on' : ''} ${n ? '' : 'off'}" data-day="${d}" ${n ? '' : 'disabled'} aria-label="${fmtDate(d, { long: true })}${n ? '' : ', sem horários'}"><small>${d === today() ? 'Hoje' : DOW_SHORT[dt.getDay()]}</small><b>${dt.getDate()}</b><i class="${n ? (n > 6 ? 'hi' : 'lo') : ''}"></i></button>`; }).join('')}</div>`;
-    stage().querySelectorAll('[data-day]').forEach((b) => b.onclick = () => { S.date = b.dataset.day; S.time = null; S.assigned = null; drawDays(); drawTimes(); drawSide(); });
+      <div class="days" id="days-strip">${days.map((d) => { const n = av(d).size; const dt = parseYmd(d); return `<button class="day ${d === S.date ? 'on' : ''} ${n ? '' : 'off'}" data-day="${d}" ${n ? '' : 'disabled'} aria-label="${fmtDate(d, { long: true })}${n ? '' : ', sem horários'}"><small>${d === today() ? 'Hoje' : DOW_SHORT[dt.getDay()]}</small><b>${dt.getDate()}</b><i class="${n ? (n > 6 ? 'hi' : 'lo') : ''}"></i></button>`; }).join('')}</div>`;
+    stage().querySelectorAll('[data-day]').forEach((b) => b.onclick = () => { S.date = b.dataset.day; S.time = null; S.chain = null; drawDays(); drawTimes(); drawSide(); });
     stage().querySelectorAll('[data-scroll]').forEach((b) => b.onclick = () => { const st = stage().querySelector('#days-strip'); st.scrollBy({ left: Number(b.dataset.scroll) * st.clientWidth * 0.85, behavior: 'smooth' }); });
-    stage().querySelector('[data-quick]')?.addEventListener('click', () => { S.date = firstDay; drawDays(); drawTimes(); pick([...avail[firstDay].keys()][0]); });
+    stage().querySelector('[data-quick]')?.addEventListener('click', () => { S.date = firstDay; drawDays(); drawTimes(); pick([...av(firstDay).keys()][0]); });
     const on = stage().querySelector('.day.on'); if (on) on.scrollIntoView({ block: 'nearest', inline: 'center' });
   };
   const pick = (t) => {
-    S.time = t;
-    const cands = avail[S.date].get(t) || [];
-    // "qualquer": escolhe a profissional com menos horários ocupados no dia (distribui a agenda)
-    S.assigned = S.pro === 'any' ? cands.slice().sort((x, y) => (map[`${x}|${S.date}`]?.size || 0) - (map[`${y}|${S.date}`]?.size || 0))[0] : S.pro;
+    S.time = t; S.chain = av(S.date).get(t) || null;
     stage().querySelectorAll('[data-t]').forEach((b) => b.classList.toggle('on', b.dataset.t === t));
+    const plan = stage().querySelector('#chain');
+    if (plan) plan.innerHTML = S.chain && S.chain.length > 1 ? `<div class="chain">${S.chain.map((c) => `<div><b>${c.start}–${c.end}</b> ${esc(c.svc.name)} <small>com ${esc(firstName(proById(c.proId)?.name || ''))}</small></div>`).join('')}</div>` : '';
     drawSide();
     if (window.innerWidth < 960) document.getElementById('bar')?.classList.add('pulse');
   };
   const drawTimes = () => {
-    const a = avail[S.date];
+    const a = av(S.date);
     const box = stage().querySelector('#times');
     const wl = !S.plan.has('espera') ? '' : `<div class="wl-cta"><div class="wl-ic">${icon('hourglass', 18)}</div><div class="grow"><b>Não achou um horário bom?</b><span>Entre na lista de espera e avisamos no WhatsApp quando abrir uma vaga.</span></div><button class="btn btn-soft btn-sm" data-wl>Avise-me</button></div>`;
     const bindWl = () => box.querySelector('[data-wl]')?.addEventListener('click', () => { S.view = 'espera'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
-    if (!a?.size) { box.innerHTML = `<div class="empty-day">${icon('calendar', 26)}<p>Sem horários livres neste dia.</p></div>${wl}`; bindWl(); return; }
+    if (!a?.size) { box.innerHTML = `<div class="empty-day">${icon('calendar', 26)}<p>Sem horários livres neste dia${items.length > 1 ? ' para todos os serviços em sequência' : ''}.</p></div>${wl}`; bindWl(); return; }
     const parts = [['Manhã', 'sun', (t) => toMin(t) < 720], ['Tarde', 'sunset', (t) => toMin(t) >= 720 && toMin(t) < 1080], ['Noite', 'moon', (t) => toMin(t) >= 1080]];
     const times = [...a.keys()];
-    box.innerHTML = `<div class="day-l">${fmtDate(S.date, { long: true })} · ${times.length} horário(s)</div>` + parts.map(([l, ic, f]) => { const ts = times.filter(f); return ts.length ? `<div class="period">${icon(ic, 15)} ${l}</div><div class="times">${ts.map((t) => `<button data-t="${t}" class="${t === S.time ? 'on' : ''}">${t}</button>`).join('')}</div>` : ''; }).join('') + wl;
+    box.innerHTML = `<div class="day-l">${fmtDate(S.date, { long: true })} · ${times.length} horário(s)${items.length > 1 ? ' de início' : ''}</div>` + parts.map(([l, ic, f]) => { const ts = times.filter(f); return ts.length ? `<div class="period">${icon(ic, 15)} ${l}</div><div class="times">${ts.map((t) => `<button data-t="${t}" class="${t === S.time ? 'on' : ''}">${t}</button>`).join('')}</div>` : ''; }).join('') + '<div id="chain"></div>' + wl;
     bindWl();
-    box.querySelectorAll('[data-t]').forEach((b) => b.onclick = () => pick(b.dataset.t));
+    { const k = `${S.date}|${JSON.stringify(S.picks || {})}`; if (S._fxT !== k) { S._fxT = k; stagger(box, '.times button', { step: 18, max: 20 }); } }
+    box.querySelectorAll('[data-t]').forEach((b) => b.onclick = (ev) => { ripple(b, ev); pick(b.dataset.t); });
+    if (S.time && a.has(S.time)) pick(S.time);
   };
   drawDays(); drawTimes();
 }
 
-function depositInfo(svc = S.svc) {
-  const amount = S.plan.has('pix') ? depositFor(S.salon, svc) : null;
-  if (amount == null) return null;
+/** Sinal do carrinho: soma do sinal de cada serviço que cobra. */
+function depositInfo(items = cart()) {
+  if (!S.plan.has('pix')) return null;
   const d = S.salon.deposit || {};
   if (d.mode === 'manual' && !d.pixKey) return null; // salão ainda não configurou a chave
+  const per = items.map((s) => ({ s, amount: depositFor(S.salon, s) })).filter((x) => x.amount != null);
+  if (!per.length) return null;
   const hold = Math.max(d.mode === 'mercadopago' ? 30 : 10, Number(d.holdMinutes) || 30);
-  return { amount, mode: d.mode, hold, policy: d.policy || '' };
+  return { amount: Math.round(per.reduce((t, x) => t + x.amount, 0) * 100) / 100, per: Object.fromEntries(per.map((x) => [x.s.id, x.amount])), mode: d.mode, hold, policy: d.policy || '' };
+}
+/** Ficha pedida pelos serviços escolhidos (perguntas do salão; o serviço pode limitar a algumas). */
+function needsIntake(items = cart()) {
+  const all = S.salon.anamnesis || [];
+  if (!all.length) return null;
+  const want = items.filter((s) => s.intake);
+  if (!want.length) return null;
+  const ids = new Set(); let every = false;
+  for (const s of want) { if (!(s.intakeFields || []).length) every = true; else s.intakeFields.forEach((x) => ids.add(x)); }
+  return every ? all : all.filter((q) => ids.has(q.id));
 }
 
 // ---------------------------------------------------------------------------
-// 4. Confirmação
+// 4. Confirmação: WhatsApp primeiro; se já é cliente, só mostra "Olá, Ana B." (nada de dados de terceiros)
 // ---------------------------------------------------------------------------
 function stepData() {
-  if (!S.svc || !S.time) return go('servico');
-  const pro = proById(S.assigned);
+  if (!S.cart.length || !S.time || !S.chain) return go(S.cart.length ? 'horario' : 'servico');
   const dep = depositInfo();
-  const saved = JSON.parse(localStorage.getItem('jz_client') || 'null') || {};
+  const end = S.chain[S.chain.length - 1].end;
   stage().innerHTML = `<div class="bk-card step-in">
     <button class="back" data-goto="horario">${icon('chevL', 16)} Trocar horário</button>
     <div class="bk-h"><h2>Quase lá! Confira e confirme</h2></div>
     <div class="review">
-      <div class="rv-when"><div class="cal-ic"><small>${MONTHS[parseYmd(S.date).getMonth()].slice(0, 3)}</small><b>${parseYmd(S.date).getDate()}</b></div><div><b>${fmtDate(S.date, { long: true })}</b><span>${S.time} às ${toHHMM(toMin(S.time) + (Number(S.svc.duration) || 30))} · ${fmtDuration(S.svc.duration)}</span></div></div>
-      <div class="rv-row"><span class="ic-b">${icon('scissors', 18)}</span><div class="grow"><b>${esc(S.svc.name)}</b></div><b>${S.svc.priceFrom ? '<small>a partir de</small> ' : ''}${money(S.svc.price)}</b></div>
-      <div class="rv-row">${proAvatar(pro, 36)}<div class="grow"><b>${esc(pro?.name || '')}</b><small>${esc(pro?.title || '')}</small></div></div>
+      <div class="rv-when"><div class="cal-ic"><small>${MONTHS[parseYmd(S.date).getMonth()].slice(0, 3)}</small><b>${parseYmd(S.date).getDate()}</b></div><div><b>${fmtDate(S.date, { long: true })}</b><span>${S.time} às ${end} · ${fmtDuration(cartDur())}</span></div></div>
+      ${S.chain.map((c) => `<div class="rv-row">${proAvatar(proById(c.proId), 36)}<div class="grow"><b>${esc(c.svc.name)}</b><small>${S.chain.length > 1 ? `${c.start}–${c.end} · ` : ''}com ${esc(proById(c.proId)?.name || '')}</small></div><b>${c.svc.priceFrom ? '<small>a partir de</small> ' : ''}${money(c.svc.price)}</b></div>`).join('')}
+      ${S.chain.length > 1 ? `<div class="rv-row"><div class="grow"><b>Total</b></div><b>${cartFrom() ? '<small>a partir de</small> ' : ''}${money(cartPrice())}</b></div>` : ''}
       ${S.salon.address ? `<div class="rv-row"><span class="ic-b">${icon('map', 18)}</span><div class="grow"><small>${esc(S.salon.address)}</small></div></div>` : ''}
     </div>
     <h3 class="form-t">Seus dados</h3>
-    <form id="f" class="stack" novalidate>
-      <label class="field"><span>Nome e sobrenome</span><input name="name" autocomplete="name" required value="${esc(saved.name || '')}" placeholder="Como devemos te chamar?"></label>
-      <label class="field"><span>WhatsApp</span><input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="(11) 99999-9999" required value="${esc(phoneFmt(saved.phone || ''))}"><small>A confirmação e o lembrete chegam por aqui.</small></label>
-      <div class="grid2">
-        <label class="field"><span>Aniversário <em>(opcional)</em></span><input name="birthday" type="date" value="${esc(saved.birthday || '')}"></label>
-        <label class="field"><span>Observação <em>(opcional)</em></span><input name="notes" maxlength="500" placeholder="Algo que a profissional precise saber?"></label>
+    <form id="f" class="stack" novalidate autocomplete="off">
+      <label class="field"><span>Seu WhatsApp</span><input name="phone" type="tel" inputmode="tel" autocomplete="off" placeholder="(11) 99999-9999" required><small>Se você já é cliente, a gente te reconhece pelo número.</small></label>
+      <div id="who"></div>
+      <div id="more" hidden>
+        <label class="field"><span>Nome e sobrenome</span><input name="name" autocomplete="off" required placeholder="Como devemos te chamar?" maxlength="60"></label>
+        <div class="grid2">
+          <label class="field"><span>Aniversário <em>(opcional)</em></span><input name="birthday" type="date" autocomplete="off"></label>
+          <label class="field"><span>Observação <em>(opcional)</em></span><input name="notes" maxlength="500" placeholder="Algo que a profissional precise saber?" autocomplete="off"></label>
+        </div>
       </div>
-      ${dep ? `<div class="dep-box">${icon('pix', 22)}<div><b>Sinal de ${money(dep.amount)} via Pix</b><span>Garante o seu horário e é descontado do valor final. Você paga na próxima tela e tem ${dep.hold} minutos.</span>${dep.policy ? `<small>${esc(dep.policy)}</small>` : ''}</div></div>` : ''}
+      <div id="intake"></div>
+      ${dep ? `<div class="dep-box">${icon('pix', 22)}<div><b>Sinal de ${money(dep.amount)} via Pix</b><span>Garante o seu horário e é descontado do valor final. Você paga na próxima tela e tem ${dep.hold} minutos.${dep.mode === 'manual' ? ' O horário é confirmado assim que o salão conferir o pagamento.' : ''}</span>${dep.policy ? `<small>${esc(dep.policy)}</small>` : ''}</div></div>` : ''}
       ${S.salon.bookingNotice ? `<div class="alert pink small">${icon('info')}<div>${esc(S.salon.bookingNotice)}</div></div>` : ''}
       <label class="check small"><input type="checkbox" name="consent" checked> Aceito receber mensagens no WhatsApp sobre meu agendamento.</label>
       <p class="err-text" id="err" role="alert"></p>
       <button class="btn btn-primary btn-lg btn-block" type="button" data-cta2>${dep ? 'Reservar e pagar sinal' : 'Confirmar agendamento'}</button>
     </form></div>`;
   const f = stage().querySelector('#f');
+  S.known = null;
   maskPhoneInput(f.phone);
+  const more = stage().querySelector('#more'); const who = stage().querySelector('#who');
+  const drawIntake = () => {
+    const qs = needsIntake(); const box = stage().querySelector('#intake');
+    const valid = S.known?.anamnesisAt && S.known.anamnesisAt > Date.now() - 365 * 86400000;
+    if (!qs || valid) { box.innerHTML = qs && valid ? `<p class="small muted">${icon('check', 14)} Sua ficha de saúde já está com o salão.</p>` : ''; return; }
+    box.innerHTML = `<div class="intake-box"><div class="ib-h">${icon('clipboard', 18)}<div><b>Ficha rápida de saúde e beleza</b><span>${esc(cart().filter((s) => s.intake).map((s) => s.name).join(', '))} pede algumas respostas para sua segurança.</span></div></div>
+      ${anamnesisFields(qs)}
+      <label class="check small"><input type="checkbox" name="iconsent"> Declaro que as informações são verdadeiras e autorizo o salão a guardá-las para a segurança do meu atendimento (LGPD).</label></div>`;
+    bindAnamnesis(box);
+  };
+  let lastKey = '';
+  const lookup = async () => {
+    if (!phoneValid(f.phone.value)) { more.hidden = true; who.innerHTML = ''; S.known = null; lastKey = ''; return; }
+    const key = phoneKey(f.phone.value); if (key === lastKey) return; lastKey = key;
+    who.innerHTML = '<div class="spinner sm"></div>';
+    let prof = null; try { prof = await S.db.get('clientIndex', key); } catch {}
+    if (phoneKey(f.phone.value) !== key) return;
+    S.known = prof && prof.first ? prof : null;
+    if (S.known) {
+      who.innerHTML = `<div class="known">${icon('heart', 18)}<div class="grow"><b>Olá, ${esc(S.known.first)}${S.known.initial ? ` ${esc(S.known.initial)}.` : ''}! 💕</b><span>Que bom te ver de novo. É só confirmar.</span></div><button type="button" class="btn btn-link btn-sm" id="not-me">Não sou eu</button></div>`;
+      more.hidden = true;
+      who.querySelector('#not-me').onclick = () => { S.known = null; who.innerHTML = ''; more.hidden = false; drawIntake(); f.name.focus(); };
+    } else { who.innerHTML = ''; more.hidden = false; }
+    drawIntake();
+  };
+  f.phone.addEventListener('input', lookup); f.phone.addEventListener('change', lookup);
   stage().querySelectorAll('[data-goto]').forEach((b) => b.onclick = () => go(b.dataset.goto));
   stage().querySelector('[data-cta2]').onclick = (e) => busy(e.currentTarget, () => submit(f));
   f.onsubmit = (e) => { e.preventDefault(); submit(f); };
+  setTimeout(() => { if (window.innerWidth > 700) f.phone.focus(); }, 80);
 }
 
 async function submit(f) {
   const err = document.getElementById('err');
-  const name = f.name.value.trim().replace(/\s+/g, ' ');
   err.textContent = '';
-  if (name.length < 3 || !name.includes(' ')) { err.textContent = 'Digite seu nome e sobrenome.'; f.name.focus(); return; }
-  if (!phoneValid(f.phone.value)) { err.textContent = 'WhatsApp inválido. Use DDD + número.'; f.phone.focus(); return; }
+  if (!phoneValid(f.phone.value)) { err.textContent = 'WhatsApp inválido. Confira o DDD e o número (celular começa com 9).'; f.phone.focus(); return; }
   const phone = phoneKey(f.phone.value);
-  const pro = S.pros.find((p) => p.id === S.assigned);
-  const dur = Number(S.svc.duration) || 30;
-  const id = S.db.newId('appointments');
+  const known = S.known && !f.querySelector('#more:not([hidden])') ? S.known : null;
+  let name;
+  if (known) name = known.name || `${known.first}${known.initial ? ` ${known.initial}.` : ''}`;
+  else {
+    const prob = nameProblem(f.name.value); if (prob) { err.textContent = prob; f.name.focus(); return; }
+    name = nameClean(f.name.value);
+  }
+  const qs = needsIntake(); const intakeBox = stage().querySelector('#intake .intake-box');
+  let answers = null;
+  if (qs && intakeBox) {
+    const r = readAnamnesis(intakeBox, qs);
+    if (r.missing.length) { err.textContent = `Na ficha, responda: ${r.missing[0].q}`; return; }
+    if (!intakeBox.querySelector('[name=iconsent]').checked) { err.textContent = 'Marque a declaração da ficha para continuar.'; return; }
+    answers = r.answers;
+  }
   const dep = depositInfo();
-  const appt = {
-    clientId: null, clientName: name, clientPhone: phone, clientBirthday: f.birthday.value || '',
-    professionalId: pro.id, professionalName: pro.name, serviceId: S.svc.id, serviceName: S.svc.name,
-    date: S.date, start: S.time, end: toHHMM(toMin(S.time) + dur), duration: dur, price: Number(S.svc.price) || 0,
-    status: dep ? 'aguardando_sinal' : S.salon.autoConfirm ? 'confirmado' : 'agendado', origin: 'online', notes: f.notes.value.trim().slice(0, 500),
-    createdAt: Date.now(), notify: !!f.consent.checked, reminders: {},
-  };
-  if (dep) appt.deposit = { amount: dep.amount, status: 'pendente', mode: dep.mode, expiresAt: Date.now() + dep.hold * 60000 };
-  const ops = [
-    { op: 'set', path: 'appointments', id, data: appt },
-    ...lockCreateOps({ ...appt, id }),
-    { op: 'set', path: `clientIndex/${phone}/bookings`, id, data: { apptId: id, date: appt.date, start: appt.start, end: appt.end, duration: appt.duration, professionalId: pro.id, serviceName: appt.serviceName, professionalName: appt.professionalName, status: appt.status, ...(dep ? { depositAmount: dep.amount, expiresAt: appt.deposit.expiresAt, depositMode: dep.mode } : {}) } },
-  ];
+  const chain = S.chain;
+  const ids = chain.map(() => S.db.newId('appointments'));
+  const lead = ids[0]; const multi = chain.length > 1;
+  const status = S.salon.autoConfirm ? 'confirmado' : 'agendado';
+  const expiresAt = dep ? Date.now() + dep.hold * 60000 : 0;
+  const ops = []; const appts = [];
+  chain.forEach((c, i) => {
+    const pro = proById(c.proId); const id = ids[i];
+    const depAmt = dep?.per[c.svc.id];
+    const appt = {
+      clientId: null, clientName: name, clientPhone: phone, clientBirthday: known ? '' : (f.birthday?.value || ''),
+      professionalId: pro.id, professionalName: pro.name, serviceId: c.svc.id, serviceName: c.svc.name,
+      date: S.date, start: c.start, end: c.end, duration: Number(c.svc.duration), price: Number(c.svc.price) || 0,
+      status: depAmt != null ? 'aguardando_sinal' : status, origin: 'online', notes: known ? '' : (f.notes?.value || '').trim().slice(0, 500),
+      createdAt: Date.now(), notify: !!f.consent.checked, reminders: {},
+      ...(multi ? { groupId: lead, groupIndex: i, groupSize: chain.length, groupLabel: cartLabel().slice(0, 200) } : {}),
+    };
+    if (depAmt != null) appt.deposit = { amount: depAmt, status: 'pendente', mode: dep.mode, expiresAt };
+    appts.push({ ...appt, id });
+    ops.push({ op: 'set', path: 'appointments', id, data: appt }, ...lockCreateOps({ ...appt, id }));
+    ops.push({ op: 'set', path: `clientIndex/${phone}/bookings`, id, data: { apptId: id, date: appt.date, start: appt.start, end: appt.end, duration: appt.duration, professionalId: pro.id, serviceName: appt.serviceName, professionalName: appt.professionalName, status: appt.status, ...(multi ? { groupId: lead } : {}), ...(depAmt != null ? { depositAmount: depAmt, expiresAt, depositMode: dep.mode } : {}) } });
+  });
+  if (answers) ops.push({ op: 'set', path: 'intake', id: S.db.newId('intake'), data: { name, phone, birthday: known ? '' : (f.birthday?.value || ''), answers, consent: true, applied: false, createdAt: Date.now() } });
   try {
     await S.db.batch(ops);
-    localStorage.setItem('jz_client', JSON.stringify({ name, phone, birthday: f.birthday.value || '' }));
-    localStorage.setItem(PHONE_KEY, phone);
-    S.result = { ...appt, id };
+    S.result = { ...appts[0], items: appts, start: appts[0].start, end: appts[appts.length - 1].end, total: dep ? dep.amount : 0, status: appts.some((a) => a.status === 'aguardando_sinal') ? 'aguardando_sinal' : status };
     S.slots = {};
     go('ok');
   } catch (e) {
     if (e.code !== 'permission-denied') console.error(e); // horário disputado é esperado: só avisa a cliente
     S.slots = {};
-    if (e.code === 'permission-denied') { toast('Esse horário acabou de ser reservado por outra pessoa. Escolha outro, por favor.', 'err', 5000); go('horario'); }
+    if (e.code === 'permission-denied') { toast('Esse horário acabou de ser reservado por outra pessoa. Escolha outro, por favor.', 'err', 5000); S.time = null; S.chain = null; go('horario'); }
     else err.textContent = 'Não foi possível concluir: ' + friendlyError(e);
   }
 }
@@ -403,15 +532,14 @@ function stepDone() {
   if (a.status === 'aguardando_sinal') return stepPay();
   if (a.status === 'cancelado') return stepExpired();
   stopWatch();
-  const pro = proById(a.professionalId);
+  if (S._fxDone !== a.id) { S._fxDone = a.id; setTimeout(() => confetti(), 350); }
   stage().innerHTML = `<div class="bk-card done step-in">
     <div class="done-ic"><svg viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="24"/><path d="M15 27l7 7 15-16"/></svg></div>
     <h2 class="display">Horário ${a.status === 'confirmado' ? 'confirmado' : 'reservado'}!</h2>
     <p class="muted">${esc(firstName(a.clientName))}, te esperamos 💕</p>
     <div class="review mt">
       <div class="rv-when"><div class="cal-ic"><small>${MONTHS[parseYmd(a.date).getMonth()].slice(0, 3)}</small><b>${parseYmd(a.date).getDate()}</b></div><div><b>${fmtDate(a.date, { long: true })}</b><span>${a.start} às ${a.end}</span></div></div>
-      <div class="rv-row"><span class="ic-b">${icon('scissors', 18)}</span><div class="grow"><b>${esc(a.serviceName)}</b></div></div>
-      <div class="rv-row">${proAvatar(pro, 36)}<div class="grow"><b>${esc(a.professionalName)}</b></div></div>
+      ${(a.items || [a]).map((x) => `<div class="rv-row">${proAvatar(proById(x.professionalId), 36)}<div class="grow"><b>${esc(x.serviceName)}</b><small>${(a.items || []).length > 1 ? `${x.start}–${x.end} · ` : ''}com ${esc(x.professionalName)}</small></div></div>`).join('')}
       ${a.deposit?.status === 'pago' || a.depositPaid ? `<div class="rv-row"><span class="ic-b ok">${icon('pix', 18)}</span><div class="grow"><b>Sinal de ${money(a.deposit?.amount)} pago</b><small>descontado no dia</small></div></div>` : ''}
       ${S.salon.address ? `<div class="rv-row"><span class="ic-b">${icon('map', 18)}</span><div class="grow"><small>${esc(S.salon.address)}</small></div></div>` : ''}
     </div>
@@ -423,8 +551,8 @@ function stepDone() {
       <button class="btn btn-ghost" id="mine">Ver meus horários</button>
       <button class="btn btn-link" id="again">Agendar outro serviço</button>
     </div></div>`;
-  stage().querySelector('#again').onclick = () => { S.result = null; S.svc = null; S.pro = null; S.time = null; S.date = null; go('servico'); };
-  stage().querySelector('#mine').onclick = () => { S.view = 'meus'; S.step = 'servico'; render(); };
+  stage().querySelector('#again').onclick = () => { S.result = null; S.cart = []; S.picks = {}; resetWhen(); go('servico'); };
+  stage().querySelector('#mine').onclick = () => { const its = a.items || [a]; history.replaceState(null, '', `#h=${a.clientPhone}.${its.map((x) => x.id).join(',')}`); S.view = 'meus'; S.step = 'servico'; render(); };
   stage().querySelector('#intake')?.addEventListener('click', () => { S.view = 'ficha'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
 }
 
@@ -440,7 +568,7 @@ function stepExpired() {
 }
 
 function stepPay() {
-  const a = S.result; const d = a.deposit || {};
+  const a = S.result; const items = (a.items || [a]).filter((x) => x.deposit); const d = { ...(a.deposit || items[0]?.deposit || {}), amount: Math.round(items.reduce((t, x) => t + (Number(x.deposit?.amount) || 0), 0) * 100) / 100 || a.deposit?.amount };
   const cfg = S.salon.deposit || {};
   stopWatch();
   stage().innerHTML = `<div class="bk-card center">
@@ -448,13 +576,14 @@ function stepPay() {
     <h2 class="display" style="font-size:24px">Falta só o sinal</h2>
     <p class="muted mt-s">Seu horário fica reservado por <b id="cd" class="cd">--:--</b></p>
     <div class="summary mt" style="text-align:left">
-      <div><span>Serviço</span><b>${esc(a.serviceName)} · ${esc(firstName(a.professionalName))}</b></div>
+      <div><span>${(a.items || []).length > 1 ? 'Serviços' : 'Serviço'}</span><b>${(a.items || [a]).map((x) => `${esc(x.serviceName)} · ${esc(firstName(x.professionalName))}`).join('<br>')}</b></div>
       <div><span>Quando</span><b>${fmtDate(a.date, { long: true })} às ${a.start}</b></div>
       <div><span>Sinal (Pix)</span><b style="color:var(--primary-600);font-size:17px">${money(d.amount)}</b></div>
     </div>
     <div id="pix-box" class="pix-box mt"><div class="spinner" style="margin:30px auto"></div><p class="small muted">Gerando seu Pix…</p></div>
-    ${d.mode === 'manual' ? `<p class="small muted mt">Assim que o salão identificar o pagamento, seu horário é confirmado e você recebe aviso no WhatsApp.</p>
-      ${S.salon.phone ? `<a class="btn btn-wa btn-block mt-s" target="_blank" rel="noopener" href="${waLink(S.salon.phone, `Olá! Fiz o Pix do sinal (${money(d.amount)}) do horário de ${fmtDate(a.date)} às ${a.start} — ${a.serviceName}. Segue o comprovante:`)}">${icon('whatsapp', 16)} Enviar comprovante</a>` : ''}` : `<p class="small muted mt">A confirmação é automática assim que o Pix cair. Pode deixar esta página aberta.</p>`}
+    ${d.mode === 'manual' ? `<div class="pay-steps mt"><div><b>1</b> Pague o Pix acima</div><div><b>2</b> Mande o comprovante no WhatsApp do salão</div><div><b>3</b> O salão confere e confirma seu horário</div></div>
+      ${S.salon.phone ? `<a class="btn btn-wa btn-block mt-s" target="_blank" rel="noopener" href="${waLink(S.salon.phone, `Olá! Segue o comprovante do Pix do sinal (${money(d.amount)}) do meu horário de ${fmtDate(a.date)} às ${a.start}: ${(a.items || [a]).map((x) => x.serviceName).join(' + ')}. Código ${String(a.id).slice(-6).toUpperCase()}`)}">${icon('whatsapp', 16)} Enviar comprovante no WhatsApp</a>` : ''}
+      <p class="tiny muted mt-s">Seu horário fica reservado enquanto o salão confere. Você recebe a confirmação no WhatsApp.</p>` : `<p class="small muted mt">A confirmação é automática assim que o Pix cair. Pode deixar esta página aberta.</p>`}
     ${S.demo ? `<button class="btn btn-ghost btn-sm mt" id="demo-pay">Demonstração: simular Pix recebido</button>` : ''}
     ${cfg.policy ? `<p class="tiny muted mt">${esc(cfg.policy)}</p>` : ''}
   </div>`;
@@ -469,16 +598,16 @@ function stepPay() {
     try { drawCode(pixPayload({ key: cfg.pixKey, name: cfg.pixName || S.salon.name, city: cfg.pixCity || 'Brasil', amount: d.amount, txid: 'AG' + a.id })); }
     catch (e) { stage().querySelector('#pix-box').innerHTML = `<div class="alert err">${icon('alert')} Pix indisponível. Fale com o salão.</div>`; }
   } else {
-    unwatch.push(S.db.watchDoc('payments', a.id, (p) => {
+    unwatch.push(S.db.watchDoc('payments', (items[0] || a).id, (p) => {
       if (!p) return;
-      if (p.status === 'approved') { S.result = { ...a, status: 'confirmado', deposit: { ...d, status: 'pago' } }; stepDone(); return; }
+      if (p.status === 'approved') { S.result = { ...a, status: 'confirmado', items: (a.items || [a]).map((x) => ({ ...x, status: 'confirmado' })), deposit: { ...d, status: 'pago' } }; stepDone(); return; }
       if (p.qr) drawCode(p.qr, p.qrBase64 ? `data:image/png;base64,${p.qrBase64}` : null);
       if (p.error) stage().querySelector('#pix-box').innerHTML = `<div class="alert err">${icon('alert')} Não foi possível gerar o Pix agora. Fale com o salão.</div>`;
     }, () => {}));
   }
-  unwatch.push(S.db.watchDoc(`clientIndex/${a.clientPhone}/bookings`, a.id, (b) => {
+  unwatch.push(S.db.watchDoc(`clientIndex/${a.clientPhone}/bookings`, (items[0] || a).id, (b) => {
     if (!b) return;
-    if (b.status === 'confirmado') { S.result = { ...a, status: 'confirmado', deposit: { ...d, status: 'pago' } }; stepDone(); }
+    if (b.status === 'confirmado') { S.result = { ...a, status: 'confirmado', items: (a.items || [a]).map((x) => ({ ...x, status: 'confirmado' })), deposit: { ...d, status: 'pago' } }; stepDone(); }
     else if (b.status === 'cancelado') { S.result = { ...a, status: 'cancelado' }; stepExpired(); }
   }, () => {}));
   const cd = () => {
@@ -490,11 +619,11 @@ function stepPay() {
   cd(); tick = setInterval(cd, 1000);
   stage().querySelector('#demo-pay')?.addEventListener('click', async () => {
     const now = Date.now();
-    await S.db.batch([
-      { op: 'update', path: 'appointments', id: a.id, data: { status: 'confirmado', 'deposit.status': 'pago', 'deposit.paidAt': now, 'deposit.method': 'pix' } },
-      { op: 'set', path: 'finance', id: `ap_${a.id}_sinal`, data: { type: 'in', category: 'Sinal', description: `Sinal — ${a.serviceName} — ${a.clientName}`, amount: d.amount, date: today(), method: 'pix', status: 'pago', apptId: a.id, clientName: a.clientName, professionalId: a.professionalId, createdAt: now } },
-      { op: 'set', path: `clientIndex/${a.clientPhone}/bookings`, id: a.id, data: { status: 'confirmado' }, merge: true },
-    ]);
+    await S.db.batch((items.length ? items : [a]).flatMap((x) => [
+      { op: 'update', path: 'appointments', id: x.id, data: { status: 'confirmado', 'deposit.status': 'pago', 'deposit.paidAt': now, 'deposit.method': 'pix' } },
+      { op: 'set', path: 'finance', id: `ap_${x.id}_sinal`, data: { type: 'in', category: 'Sinal', description: `Sinal — ${x.serviceName} — ${x.clientName}`, amount: Number(x.deposit?.amount ?? d.amount) || 0, date: today(), method: 'pix', status: 'pago', apptId: x.id, clientName: x.clientName, professionalId: x.professionalId, createdAt: now } },
+      { op: 'set', path: `clientIndex/${x.clientPhone}/bookings`, id: x.id, data: { status: 'confirmado' }, merge: true },
+    ]));
   });
 }
 
@@ -503,9 +632,9 @@ function stepPay() {
 // ---------------------------------------------------------------------------
 function renderWaitlist() {
   stopWatch();
-  const saved = JSON.parse(localStorage.getItem('jz_client') || 'null') || {};
+  const saved = {};
   const svcs = sortBy(S.services.filter((s) => prosFor(s).length), 'category', 'name');
-  const svcId = S.svc?.id || svcs[0]?.id;
+  const svcId = S.cart[0] || svcs[0]?.id;
   const prosOf = (sid) => prosFor(S.services.find((x) => x.id === sid));
   stage().innerHTML = `<div class="bk-card">
     <button class="back" data-back>${icon('chevL', 16)} Voltar</button>
@@ -517,8 +646,8 @@ function renderWaitlist() {
       <div class="grid2"><label class="field"><span>A partir de</span><input type="date" name="from" value="${S.date && S.date >= today() ? S.date : today()}" min="${today()}"></label>
         <label class="field"><span>Até</span><input type="date" name="to" value="${addDays(S.date && S.date >= today() ? S.date : today(), 14)}" min="${today()}"></label></div>
       <label class="field"><span>Melhor período</span><select name="period"><option value="qualquer">Qualquer horário</option><option value="manha">Manhã</option><option value="tarde">Tarde</option><option value="noite">Noite</option></select></label>
-      <label class="field"><span>Nome completo</span><input name="name" autocomplete="name" value="${esc(saved.name || '')}"></label>
-      <label class="field"><span>WhatsApp</span><input name="phone" type="tel" inputmode="tel" autocomplete="tel" value="${esc(phoneFmt(saved.phone || ''))}" placeholder="(11) 99999-9999"></label>
+      <label class="field"><span>Nome completo</span><input name="name" autocomplete="name" ></label>
+      <label class="field"><span>WhatsApp</span><input name="phone" type="tel" inputmode="tel" autocomplete="tel"  placeholder="(11) 99999-9999"></label>
       <label class="field"><span>Observação <span class="muted">(opcional)</span></span><input name="notes" maxlength="300"></label>
       <label class="check small"><input type="checkbox" name="consent" checked> Aceito receber o aviso de vaga no WhatsApp.</label>
       <p class="err-text" id="err"></p>
@@ -526,20 +655,19 @@ function renderWaitlist() {
     </form></div>`;
   const f = stage().querySelector('#wf');
   maskPhoneInput(f.phone);
-  const fillPros = () => { const ps = prosOf(f.svc.value); f.pro.innerHTML = `<option value="any">Qualquer profissional</option>${ps.map((p) => `<option value="${p.id}" ${p.id === S.pro ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}`; };
+  const fillPros = () => { const ps = prosOf(f.svc.value); f.pro.innerHTML = `<option value="any">Qualquer profissional</option>${ps.map((p) => `<option value="${p.id}" ${p.id === S.picks[svcId] ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}`; };
   fillPros(); f.svc.onchange = fillPros;
   stage().querySelector('[data-back]').onclick = () => { S.view = 'novo'; render(); };
   stage().querySelector('#wgo').onclick = (e) => busy(e.currentTarget, async () => {
     const err = stage().querySelector('#err'); err.textContent = '';
-    const name = f.name.value.trim().replace(/\s+/g, ' ');
-    if (name.length < 3 || !name.includes(' ')) { err.textContent = 'Digite seu nome e sobrenome.'; return; }
+    const prob = nameProblem(f.name.value); if (prob) { err.textContent = prob; return; }
+    const name = nameClean(f.name.value);
     if (!phoneValid(f.phone.value)) { err.textContent = 'WhatsApp inválido. Use DDD + número.'; return; }
     if (!f.consent.checked) { err.textContent = 'Precisamos da sua autorização para avisar pelo WhatsApp.'; return; }
     if (f.to.value < f.from.value) { err.textContent = 'A data final deve ser depois da inicial.'; return; }
     const svc = S.services.find((x) => x.id === f.svc.value); const pro = S.pros.find((p) => p.id === f.pro.value);
     try {
       await S.db.add('waitlist', { name, phone: phoneKey(f.phone.value), serviceId: svc.id, serviceName: svc.name, professionalId: pro ? pro.id : 'any', professionalName: pro?.name || '', dateFrom: f.from.value, dateTo: f.to.value, period: f.period.value, notes: f.notes.value.trim().slice(0, 300), status: 'ativa', origin: 'online', createdAt: Date.now() });
-      localStorage.setItem('jz_client', JSON.stringify({ ...saved, name, phone: phoneKey(f.phone.value) }));
       stage().innerHTML = `<div class="bk-card center"><div class="done-ic">${icon('check', 40)}</div><h2 class="display" style="font-size:24px">Você está na lista!</h2>
         <p class="muted mt-s">Assim que abrir um horário de ${esc(svc.name)} no período que você escolheu, avisamos no WhatsApp ${esc(phoneFmt(f.phone.value))}. Quem responder primeiro garante a vaga.</p>
         <button class="btn btn-soft mt" id="back2">Voltar ao agendamento</button></div>`;
@@ -553,16 +681,16 @@ function renderWaitlist() {
 // ---------------------------------------------------------------------------
 function renderIntake() {
   stopWatch();
-  const saved = JSON.parse(localStorage.getItem('jz_client') || 'null') || {};
+  const saved = {};
   const qs = S.salon.anamnesis || [];
   stage().innerHTML = `<div class="bk-card">
     <button class="back" data-back>${icon('chevL', 16)} Voltar</button>
     <div class="bk-h"><h2>Ficha de saúde e beleza</h2></div>
     <p class="small muted mb">Leva 1 minuto. As respostas ficam só com o salão e ajudam a profissional a cuidar de você com segurança.</p>
     <form id="inf" class="stack" novalidate>
-      <label class="field"><span>Nome completo</span><input name="name" autocomplete="name" value="${esc(saved.name || '')}"></label>
-      <div class="grid2"><label class="field"><span>WhatsApp</span><input name="phone" type="tel" inputmode="tel" value="${esc(phoneFmt(saved.phone || ''))}" placeholder="(11) 99999-9999"></label>
-        <label class="field"><span>Nascimento</span><input name="birthday" type="date" value="${esc(saved.birthday || '')}"></label></div>
+      <label class="field"><span>Nome completo</span><input name="name" autocomplete="name" ></label>
+      <div class="grid2"><label class="field"><span>WhatsApp</span><input name="phone" type="tel" inputmode="tel"  placeholder="(11) 99999-9999"></label>
+        <label class="field"><span>Nascimento</span><input name="birthday" type="date" ></label></div>
       ${anamnesisFields(qs)}
       <label class="check small"><input type="checkbox" name="consent"> Declaro que as informações são verdadeiras e autorizo o salão a guardá-las para a segurança do meu atendimento (LGPD).</label>
       <p class="err-text" id="err"></p>
@@ -573,15 +701,14 @@ function renderIntake() {
   stage().querySelector('[data-back]').onclick = () => { S.view = S.result ? 'novo' : 'novo'; render(); };
   stage().querySelector('#igo').onclick = (e) => busy(e.currentTarget, async () => {
     const err = stage().querySelector('#err'); err.textContent = '';
-    const name = f.name.value.trim().replace(/\s+/g, ' ');
-    if (name.length < 3 || !name.includes(' ')) { err.textContent = 'Digite seu nome e sobrenome.'; return; }
+    const prob = nameProblem(f.name.value); if (prob) { err.textContent = prob; return; }
+    const name = nameClean(f.name.value);
     if (!phoneValid(f.phone.value)) { err.textContent = 'WhatsApp inválido. Use DDD + número.'; return; }
     const { answers, missing } = readAnamnesis(f, qs);
     if (missing.length) { err.textContent = `Responda: ${missing[0].q}`; return; }
     if (!f.consent.checked) { err.textContent = 'Marque a declaração para enviar.'; return; }
     try {
       await S.db.add('intake', { name, phone: phoneKey(f.phone.value), birthday: f.birthday.value || '', answers, consent: true, applied: false, createdAt: Date.now() });
-      localStorage.setItem('jz_client', JSON.stringify({ ...saved, name, phone: phoneKey(f.phone.value), birthday: f.birthday.value || '' }));
       stage().innerHTML = `<div class="bk-card center"><div class="done-ic">${icon('check', 40)}</div><h2 class="display" style="font-size:24px">Ficha enviada!</h2><p class="muted mt-s">Obrigada, ${esc(firstName(name))}. 💕 A profissional vai ler antes do seu atendimento.</p><button class="btn btn-soft mt" id="back2">Voltar</button></div>`;
       stage().querySelector('#back2').onclick = () => { S.view = 'novo'; render(); };
     } catch (e2) { err.textContent = 'Não foi possível enviar: ' + friendlyError(e2); }
@@ -591,48 +718,52 @@ function renderIntake() {
 // ---------------------------------------------------------------------------
 // Meus horários (busca pelo telefone)
 // ---------------------------------------------------------------------------
+// "Meus horários" sem expor ninguém: a página só abre horários pelo link (número + id longo aleatório).
+// Quem não tem o link pede, e o robô manda no WhatsApp do próprio número.
+function mineRefs() {
+  const m = /^#h=(55\d{10,11})\.([\w,]+)$/.exec(location.hash);
+  return m ? { phone: m[1], ids: m[2].split(',').filter((x) => x.length >= 12).slice(0, 8) } : null;
+}
 async function renderMine() {
-  const last = localStorage.getItem(PHONE_KEY) || '';
-  stage().innerHTML = `<div class="bk-card">
-    <div class="bk-h"><h2>Meus horários</h2></div>
-    <form id="mf" class="row" style="align-items:flex-end"><label class="field grow"><span>Seu WhatsApp</span><input name="phone" type="tel" inputmode="tel" value="${esc(phoneFmt(last))}" placeholder="(11) 99999-9999"></label><button class="btn btn-primary" style="height:42px">Buscar</button></form>
-    <div id="mine" class="mt"></div></div>`;
-  const f = stage().querySelector('#mf');
-  maskPhoneInput(f.phone);
+  const refs = mineRefs();
+  if (!refs) return renderMineAsk();
+  stage().innerHTML = `<div class="bk-card"><div class="bk-h"><h2>Meus horários</h2></div><div id="mine"><div class="spinner" style="margin:20px auto"></div></div></div>`;
+  const box = stage().querySelector('#mine'); const { phone } = refs;
   const load = async () => {
-    const box = stage().querySelector('#mine');
-    if (!phoneValid(f.phone.value)) { box.innerHTML = '<p class="small muted">Digite o mesmo WhatsApp usado no agendamento.</p>'; return; }
-    const phone = phoneKey(f.phone.value);
-    box.innerHTML = '<div class="spinner" style="margin:20px auto"></div>';
     try {
-      const list = (await S.db.list(`clientIndex/${phone}/bookings`, {})).filter((b) => b.date >= today() && ['agendado', 'confirmado', 'aguardando_sinal'].includes(b.status) && !(b.status === 'aguardando_sinal' && b.expiresAt && b.expiresAt < Date.now()));
-      localStorage.setItem(PHONE_KEY, phone);
-      if (!list.length) { box.innerHTML = '<p class="muted center">Nenhum horário futuro encontrado para este número.</p>'; return; }
+      const got = (await Promise.all(refs.ids.map((id) => S.db.get(`clientIndex/${phone}/bookings`, id).catch(() => null)))).filter(Boolean);
+      const list = got.filter((b) => b.date >= today() && ['agendado', 'confirmado', 'aguardando_sinal'].includes(b.status) && !(b.status === 'aguardando_sinal' && b.expiresAt && b.expiresAt < Date.now()));
+      const gone = got.filter((b) => !list.includes(b));
+      if (!list.length) { box.innerHTML = `<p class="muted center">${gone.length ? 'Este horário já passou ou foi cancelado.' : 'Link inválido ou expirado.'}</p><div class="center mt"><button class="btn btn-ghost" id="ask">Receber meus horários no WhatsApp</button></div>`; box.querySelector('#ask').onclick = () => { history.replaceState(null, '', '#meus'); render(); }; return; }
       box.innerHTML = sortBy(list, 'date', 'start').map((b) => {
         const hoursLeft = (new Date(`${b.date}T${b.start}:00`).getTime() - Date.now()) / 3600000;
         const canCancel = hoursLeft >= (Number(S.salon.cancelMinHours) || 0);
-        return `<div class="opt" style="cursor:default"><div class="grow"><b>${esc(b.serviceName)}</b><span>${fmtDate(b.date, { long: true })} às ${b.start} · ${esc(b.professionalName)}</span>${b.status === 'aguardando_sinal' ? `<span class="badge warn" style="margin-top:4px">aguardando sinal</span>` : ''}</div>
+        return `<div class="opt" style="cursor:default"><div class="grow"><b>${esc(b.serviceName)}</b><span>${fmtDate(b.date, { long: true })} às ${b.start} · ${esc(b.professionalName)}</span>${b.status === 'aguardando_sinal' ? `<span class="badge warn" style="margin-top:4px">aguardando sinal</span>` : b.status === 'confirmado' ? '<span class="badge ok" style="margin-top:4px">confirmado</span>' : ''}</div>
           ${b.status === 'aguardando_sinal' ? `<button class="btn btn-primary btn-sm" data-pay="${b.apptId}">Pagar sinal</button>` : ''}
           ${canCancel ? `<button class="btn btn-ghost btn-sm" data-cancel="${b.apptId}" style="color:var(--err)">Cancelar</button>` : `<span class="tiny muted" style="max-width:120px;text-align:right">Para cancelar, fale com o salão</span>`}</div>`;
-      }).join('') + (S.salon.phone ? `<p class="small muted center mt">Quer remarcar? <a href="${waLink(S.salon.phone, 'Olá! Gostaria de remarcar meu horário.')}" target="_blank">Fale com a gente</a> ou cancele e agende de novo.</p>` : '');
+      }).join('') + (S.salon.phone ? `<p class="small muted center mt">Quer remarcar? <a href="${waLink(S.salon.phone, 'Olá! Gostaria de remarcar meu horário.')}" target="_blank" rel="noopener">Fale com a gente</a> ou cancele e agende de novo.</p>` : '');
       box.querySelectorAll('[data-pay]').forEach((btn) => btn.onclick = () => {
         const b = list.find((x) => x.apptId === btn.dataset.pay);
-        S.result = { ...b, id: b.apptId, clientPhone: phone, clientName: JSON.parse(localStorage.getItem('jz_client') || '{}').name || '', deposit: { amount: b.depositAmount, expiresAt: b.expiresAt, mode: b.depositMode, status: 'pendente' } };
+        const grp = b.groupId ? sortBy(list.filter((x) => x.groupId === b.groupId), 'start') : [b];
+        const items = grp.map((x) => ({ ...x, id: x.apptId, clientPhone: phone, clientName: '', ...(x.depositAmount ? { deposit: { amount: x.depositAmount, expiresAt: x.expiresAt, mode: x.depositMode, status: 'pendente' } } : {}) }));
+        S.result = { ...items[0], items, start: items[0].start, end: items[items.length - 1].end, status: 'aguardando_sinal', deposit: items.find((x) => x.deposit)?.deposit };
         S.view = 'novo'; S.step = 'ok'; history.replaceState(null, '', '#'); render();
       });
       box.querySelectorAll('[data-cancel]').forEach((btn) => btn.onclick = async () => {
         const b = list.find((x) => x.apptId === btn.dataset.cancel);
-        if (!(await confirmDialog({ title: 'Cancelar horário', text: `Cancelar <b>${esc(b.serviceName)}</b> em ${fmtDate(b.date)} às ${b.start}?`, ok: 'Sim, cancelar', cancel: 'Manter', danger: true }))) return;
+        const grp = b.groupId ? list.filter((x) => x.groupId === b.groupId) : [b];
+        if (!(await confirmDialog({ title: 'Cancelar horário', text: grp.length > 1 ? `Cancelar os ${grp.length} serviços de ${fmtDate(b.date)} (${grp.map((x) => esc(x.serviceName)).join(', ')})?` : `Cancelar <b>${esc(b.serviceName)}</b> em ${fmtDate(b.date)} às ${b.start}?`, ok: 'Sim, cancelar', cancel: 'Manter', danger: true }))) return;
         await busy(btn, async () => {
           try {
-            const ops = [
-              { op: 'update', path: 'appointments', id: b.apptId, data: { status: 'cancelado', cancelledAt: Date.now(), cancelledBy: 'cliente' } },
-              { op: 'update', path: `clientIndex/${phone}/bookings`, id: b.apptId, data: { status: 'cancelado' } },
-            ];
-            if (b.professionalId && b.duration) {
-              const mineIds = new Set(lockIdsFor(b.professionalId, b.date, b.start, b.duration));
-              const locks = await S.db.list('publicSlots', { where: [['date', '==', b.date]] }).catch(() => []);
-              locks.filter((l) => mineIds.has(l.id) && l.apptId === b.apptId).forEach((l) => ops.push({ op: 'delete', path: 'publicSlots', id: l.id }));
+            const ops = [];
+            for (const x of grp) {
+              ops.push({ op: 'update', path: 'appointments', id: x.apptId, data: { status: 'cancelado', cancelledAt: Date.now(), cancelledBy: 'cliente' } });
+              ops.push({ op: 'update', path: `clientIndex/${phone}/bookings`, id: x.apptId, data: { status: 'cancelado' } });
+              if (x.professionalId && x.duration) {
+                const mineIds = new Set(lockIdsFor(x.professionalId, x.date, x.start, x.duration));
+                const locks = await S.db.list('publicSlots', { where: [['date', '==', x.date]] }).catch(() => []);
+                locks.filter((l) => mineIds.has(l.id) && l.apptId === x.apptId).forEach((l) => ops.push({ op: 'delete', path: 'publicSlots', id: l.id }));
+              }
             }
             await S.db.batch(ops);
             S.slots = {}; toast('Horário cancelado.'); load();
@@ -641,8 +772,35 @@ async function renderMine() {
       });
     } catch (e) { box.innerHTML = `<div class="alert err">${icon('alert')} ${esc(friendlyError(e))}</div>`; }
   };
-  f.onsubmit = (e) => { e.preventDefault(); load(); };
-  if (last) load();
+  load();
+}
+
+function renderMineAsk() {
+  stage().innerHTML = `<div class="bk-card">
+    <div class="bk-h"><h2>Meus horários</h2><p class="muted small">Por segurança, seus horários só abrem pelo link que mandamos no seu WhatsApp.</p></div>
+    <form id="mf" class="row" style="align-items:flex-end"><label class="field grow"><span>Seu WhatsApp</span><input name="phone" type="tel" inputmode="tel" autocomplete="off" placeholder="(48) 99999-9999"></label><button class="btn btn-primary" style="height:42px">Receber link</button></form>
+    <div id="mine" class="mt"></div></div>`;
+  const f = stage().querySelector('#mf');
+  maskPhoneInput(f.phone);
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const box = stage().querySelector('#mine');
+    if (!phoneValid(f.phone.value)) { box.innerHTML = '<p class="small" style="color:var(--err)">Digite o mesmo WhatsApp usado no agendamento, com DDD.</p>'; return; }
+    const phone = phoneKey(f.phone.value);
+    const btn = f.querySelector('button');
+    await busy(btn, async () => {
+      try {
+        await S.db.add('linkReq', { phone, createdAt: Date.now() });
+        f.phone.value = '';
+        box.innerHTML = `<div class="alert ok">${icon('whatsapp')} <div>Pronto! Se este número tiver horários marcados, o link chega no WhatsApp em instantes. Abra por lá para ver, pagar o sinal ou cancelar.</div></div>`;
+        if (S.demo) {
+          // demonstração: não tem robô; mostra o que a cliente receberia
+          const list = (await S.db.list(`clientIndex/${phone}/bookings`, {}).catch(() => [])).filter((b) => b.date >= today() && ['agendado', 'confirmado', 'aguardando_sinal'].includes(b.status));
+          box.innerHTML += list.length ? `<div class="alert info mt-s small"><div><b>Modo demonstração:</b> a cliente receberia este link no WhatsApp:<br><a href="#h=${phone}.${list.map((b) => b.apptId).join(',')}">Abrir meus horários</a></div></div>` : '<p class="tiny muted mt-s">Modo demonstração: este número não tem horários.</p>';
+        }
+      } catch (err) { box.innerHTML = `<div class="alert err">${icon('alert')} Não foi possível pedir agora. Tente de novo em instantes.</div>`; }
+    });
+  };
 }
 
 registerSW();

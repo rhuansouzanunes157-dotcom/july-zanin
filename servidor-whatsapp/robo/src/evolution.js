@@ -65,6 +65,12 @@ export class Evolution {
   logout() { return this.req('DELETE', `/instance/logout/${this.instance}`); }
   restart() { return this.req('POST', `/instance/restart/${this.instance}`).catch(() => this.req('PUT', `/instance/restart/${this.instance}`)); }
 
+  // baixa a mídia de uma mensagem recebida (quando o webhook não trouxe o base64)
+  async mediaBase64(m) {
+    const r = await this.req('POST', `/chat/getBase64FromMediaMessage/${this.instance}`, { message: { key: m.key, message: m.message }, convertToMp4: false });
+    return r?.base64 || r?.data?.base64 || null;
+  }
+
   async sendText(number, text) {
     try {
       return await this.req('POST', `/message/sendText/${this.instance}`, { number, text, delay: 1200, linkPreview: false });

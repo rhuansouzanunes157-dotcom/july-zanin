@@ -9,7 +9,7 @@ const watch = (p) => { p.on('console', (m) => { if (m.type() === 'error') errors
 watch(page);
 let pass = 0;
 const ok = (name, cond, info) => { console.log(cond ? 'OK  ' : 'FAIL', name, info !== undefined && !cond ? JSON.stringify(info) : ''); if (!cond) errors.push('FAIL ' + name); else pass++; };
-const db = (p = page) => p.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v3')));
+const db = (p = page) => p.evaluate(() => JSON.parse(localStorage.getItem('jz_demo_db_v4')));
 const wait = (ms = 350) => page.waitForTimeout(ms);
 const closeAll = async (p = page) => { await p.evaluate(() => document.querySelectorAll('.modal-wrap').forEach((w) => w.remove())); await p.evaluate(() => document.body.classList.remove('no-scroll')); };
 const run = (fn, arg, p = page) => p.evaluate(fn, arg);
@@ -41,8 +41,9 @@ await wait(900);
 s = await db();
 let e = fin(s, 'f1');
 ok('1a checkout lança 1 receita (clique triplo não duplica)', e.length === 1 && e[0].amount === 100 && e[0].id === 'ap_f1_svc', e);
-ok('1b estoque baixa uma vez só', s.products.pr3.stock === stock0 - 1, { antes: stock0, depois: s.products.pr3.stock });
-ok('1c comissão 40% sobre valor com desconto', s.appointments.f1.commissionValue === 40 && s.appointments.f1.checkout.stock.pr3 === 1, s.appointments.f1.commissionValue);
+const used = s.appointments.f1.checkout.stock?.pr3;
+ok('1b estoque baixa uma vez só (material do serviço na medida)', used > 0 && s.products.pr3.stock === stock0 - used, { antes: stock0, depois: s.products.pr3.stock });
+ok('1c comissão 40% sobre valor com desconto', s.appointments.f1.commissionValue === 40, s.appointments.f1.commissionValue);
 
 // ---------------------------------------------------------------- 2. desfazer finalização
 await openAppt('f1'); await act('reabrir'); await confirmOk(); await wait(500);
@@ -58,14 +59,14 @@ ok('2d refinalizar como pendente', fin(s, 'f1').length === 1 && fin(s, 'f1')[0].
 
 // ---------------------------------------------------------------- 3. pago/pendente sincronizado (o furo citado)
 await closeAll();
-await run(() => import('./assets/js/views/financeiro.js').then((m) => m.openEntry(JSON.parse(localStorage.getItem('jz_demo_db_v3')).finance.ap_f1_svc && { id: 'ap_f1_svc', ...JSON.parse(localStorage.getItem('jz_demo_db_v3')).finance.ap_f1_svc })));
+await run(() => import('./assets/js/views/financeiro.js').then((m) => m.openEntry(JSON.parse(localStorage.getItem('jz_demo_db_v4')).finance.ap_f1_svc && { id: 'ap_f1_svc', ...JSON.parse(localStorage.getItem('jz_demo_db_v4')).finance.ap_f1_svc })));
 await page.waitForSelector('#fe');
 ok('3a valor de lançamento automático travado', await page.$eval('#fe [name=amount]', (i) => i.readOnly));
 ok('3b lançamento automático não tem botão excluir', !(await page.$('#fe-del')));
 await page.selectOption('#fe [name=status]', 'pago'); await page.click('#fe-ok'); await wait(600);
 s = await db();
 ok('3c marcar recebido no caixa marca o atendimento como pago', s.finance.ap_f1_svc.status === 'pago' && s.appointments.f1.checkout.paidStatus === 'pago');
-await run(() => import('./assets/js/views/financeiro.js').then((m) => m.openEntry({ id: 'ap_f1_svc', ...JSON.parse(localStorage.getItem('jz_demo_db_v3')).finance.ap_f1_svc })));
+await run(() => import('./assets/js/views/financeiro.js').then((m) => m.openEntry({ id: 'ap_f1_svc', ...JSON.parse(localStorage.getItem('jz_demo_db_v4')).finance.ap_f1_svc })));
 await page.waitForSelector('#fe');
 await page.selectOption('#fe [name=status]', 'pendente'); await page.click('#fe-ok'); await wait(600);
 s = await db();
@@ -77,7 +78,7 @@ ok('3e registrar pagamento pelo atendimento marca o caixa', s.finance.ap_f1_svc.
 // ---------------------------------------------------------------- 4. sinal: confirmar 2x + cancelar devolvendo
 await put('f4', { ...base1, start: '08:00', end: '08:45', status: 'aguardando_sinal', deposit: { amount: 33, status: 'pendente', mode: 'manual', expiresAt: Date.now() + 1800000 } });
 await openAppt('f4'); await act('sinal'); await confirmOk();
-await run(() => import('./assets/js/modals.js').then((m) => m.confirmDeposit({ id: 'f4', ...JSON.parse(localStorage.getItem('jz_demo_db_v3')).appointments.f4, status: 'aguardando_sinal', deposit: { amount: 33, status: 'pendente' } }, { silent: true })));
+await run(() => import('./assets/js/modals.js').then((m) => m.confirmDeposit({ id: 'f4', ...JSON.parse(localStorage.getItem('jz_demo_db_v4')).appointments.f4, status: 'aguardando_sinal', deposit: { amount: 33, status: 'pendente' } }, { silent: true })));
 await wait(400);
 s = await db();
 ok('4a sinal confirmado duas vezes gera um lançamento só', fin(s, 'f4').filter((f) => f.category === 'Sinal').length === 1 && s.finance.ap_f4_sinal?.amount === 33, fin(s, 'f4'));
@@ -98,10 +99,12 @@ let keys = await audit();
 ok('5a sinal sem decisão aparece na conferência', keys.includes('sinal'), keys);
 await openAppt('f5'); await act('reagendar'); await page.waitForSelector('#af-carry');
 await page.fill('#af input[name=start]', '19:00').catch(() => {});
-await page.evaluate(() => { const f = document.querySelector('.modal form'); f.start.value = '19:00'; f.date.value = new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 10); });
+await page.evaluate(() => { const f = document.querySelector('.modal form'); f.start.value = '19:00'; f.date.value = new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 10); f.date.dispatchEvent(new Event('change', { bubbles: true })); });
+await wait(400); await page.evaluate(() => { const x = document.querySelector('#af-fit'); if (x) x.checked = true; });
 await page.click('#af-save'); await wait(800);
 s = await db();
 const novo = Object.entries(s.appointments).find(([, a]) => a.deposit?.fromApptId === 'f5');
+if (!novo) console.log('TOASTS', await page.$$eval('.toast', (t) => t.map((x) => x.textContent)), await page.$$eval('.modal .alert', (t) => t.map((x) => x.textContent)));
 ok('5b novo horário herda o sinal', novo && novo[1].deposit.status === 'pago' && novo[1].deposit.amount === 40 && s.appointments.f5.deposit.resolution === 'transferido', novo?.[1]?.deposit);
 keys = await audit();
 ok('5c conferência limpa após transferir', !keys.includes('sinal') && !keys.includes('sinalsem'), keys);
@@ -160,7 +163,7 @@ await page.evaluate(() => { const b = document.querySelector('#py-ok'); b.click(
 await wait(1200); await closeAll();
 s = await db();
 const closing = Object.entries(s.closings).find(([, c]) => c.professionalId === 'p_bia' && c.valeIds?.includes('valeT'));
-const biaOpen = Object.values(s.appointments).filter((a) => a.professionalId === 'p_bia' && a.status === 'concluido' && a.date >= T.slice(0, 8) + '01' && a.date <= T && !a.payoutId);
+const biaOpen = Object.values(s.appointments).filter((a) => a.professionalId === 'p_bia' && a.status === 'concluido' && a.date >= T.slice(0, 8) + '01' && a.date <= T && !a.payoutId && a.checkout?.paidStatus !== 'pendente' && !(a.packageId && s.packages?.[a.packageId]?.paidStatus === 'pendente'));
 const pays = Object.values(s.payouts).filter((p) => p.kind !== 'vale' && p.professionalId === 'p_bia' && p.closingId === closing?.[0]);
 ok('10a fechamento pago uma vez (clique duplo)', closing && pays.length === 1 && biaOpen.length === 0 && s.payouts.valeT.closingId === closing[0], { pays: pays.length, open: biaOpen.length });
 ok('10b despesa do fechamento no caixa', !!s.finance[`po_${closing[1].payoutId}`]);
@@ -219,7 +222,7 @@ await openAppt('f14', page2); await act('concluir', page2); await page2.waitForS
 await page.click('#co-ok'); await wait(600);
 await page2.click('#co-ok'); await page2.waitForTimeout(900);
 s = await db();
-ok('14a dois aparelhos finalizando o mesmo atendimento: um lançamento, estoque baixa 1 vez', fin(s, 'f14').length === 1 && s.products.pr3.stock === st14 - 1, { n: fin(s, 'f14').length, est: [st14, s.products.pr3.stock] });
+ok('14a dois aparelhos finalizando o mesmo atendimento: um lançamento, estoque baixa 1 vez', fin(s, 'f14').length === 1 && s.products.pr3.stock === st14 - (s.appointments.f14.checkout?.stock?.pr3 || 0) && s.appointments.f14.checkout?.stock?.pr3 > 0, { n: fin(s, 'f14').length, est: [st14, s.products.pr3.stock] });
 await put('f14b', { ...base1, start: '16:00', end: '16:45' });
 await page.waitForTimeout(300);
 await openAppt('f14b'); await act('cancelar'); await page.waitForSelector('#cx-ok');
