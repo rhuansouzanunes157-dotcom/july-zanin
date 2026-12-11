@@ -32,7 +32,7 @@
   --shadow: 0 6px 24px -8px rgba(150, 60, 95, .18), 0 2px 6px rgba(150, 60, 95, .05);
   --shadow-lg: 0 24px 60px -20px rgba(120, 40, 75, .35);
   --font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --font-display: 'Playfair Display', Georgia, 'Times New Roman', serif;
+  --font-display: 'Cormorant', 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
   color-scheme: light;
 }
 * { box-sizing: border-box; }
@@ -232,3 +232,25 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
   .fx-in, .fx-view, .fx-ripple { animation: none !important; }
 }
 [hidden]{display:none!important}
+
+/* ---------- Marca Studio July Zanin (logo Ateliê) ---------- */
+.splash .logo-img { width: 46px; height: auto; animation: pulse 1.4s ease-in-out infinite; filter: drop-shadow(0 10px 18px rgba(169, 67, 106, .28)); }
+.brand-sym { width: 30px; height: 40px; flex: none; display: block; filter: drop-shadow(0 6px 10px rgba(169, 67, 106, .22)); }
+.brand:has(.brand-sym) .brand-name { font-size: 23px; font-weight: 600; letter-spacing: .01em; color: #4A1F31; }
+.brand:has(.brand-sym) .brand-sub { font-size: 9.5px; letter-spacing: .3em; color: var(--primary); margin-top: 2px; }
+/* abertura com a logo: o arco se desenha, enche de rosa, o monograma aparece e o nome sobe */
+.fx-art .lg { position: relative; width: min(300px, 72vw); height: auto; overflow: visible; }
+.fx-art .lg-line { stroke-dasharray: 1; stroke-dashoffset: 1; animation: lgDraw .9s .1s cubic-bezier(.6, 0, .3, 1) forwards; }
+.fx-art .lg-fill { opacity: 0; animation: lgFade .55s .75s ease forwards; }
+.fx-art .lg-in { stroke-dasharray: 1; stroke-dashoffset: 1; animation: lgDraw .8s 1s ease forwards; }
+.fx-art .lg-l { opacity: 0; transform-box: fill-box; transform-origin: center; animation: lgPop .6s .95s cubic-bezier(.2, 1.2, .4, 1) forwards; }
+.fx-art .lg-sp { opacity: 0; transform-box: fill-box; transform-origin: center; animation: lgSpark .7s 1.3s ease forwards; }
+.fx-art .lg-shine { animation: lgShine 1s 1.35s ease-in-out forwards; }
+.fx-art .lg-w { opacity: 0; transform: translateY(10px); animation: lgUp .7s 1.15s cubic-bezier(.2, .8, .2, 1) forwards; }
+.fx-art.out .lg { transform: scale(1.04); transition: transform .6s ease; }
+@keyframes lgDraw { to { stroke-dashoffset: 0; } }
+@keyframes lgFade { to { opacity: 1; } }
+@keyframes lgPop { from { opacity: 0; transform: scale(.86); } to { opacity: 1; transform: none; } }
+@keyframes lgSpark { 0% { opacity: 0; transform: scale(0) rotate(-90deg); } 70% { opacity: 1; transform: scale(1.35) rotate(10deg); } 100% { opacity: 1; transform: none; } }
+@keyframes lgShine { from { transform: skewX(-18deg) translateX(0); } to { transform: skewX(-18deg) translateX(330px); } }
+@keyframes lgUp { to { opacity: 1; transform: none; } }

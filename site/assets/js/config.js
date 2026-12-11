@@ -24,7 +24,14 @@ export const FIREBASE_SDK = '13.5.0';
 // Identidade visual
 export const BRAND = {
   name: 'July Zanin',
-  tagline: 'Beauty Studio',
+  tagline: 'Studio de Beleza',
+  // Arquivos da marca (logo do salão). Para outro salão, troque os arquivos ou deixe art: null
+  // e o sistema usa as iniciais do nome.
+  art: {
+    symbol: 'assets/img/brand/simbolo-justo.svg',
+    logo: 'assets/img/brand/logo.svg',
+    logoWhite: 'assets/img/brand/logo-branco.svg',
+  },
   // endereço público da página de agendamento (usado em mensagens e no botão copiar).
   // Deixe '' para detectar automaticamente.
   bookingUrl: '',

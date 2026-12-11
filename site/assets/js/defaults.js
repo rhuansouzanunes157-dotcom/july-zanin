@@ -142,7 +142,7 @@ export const TEMPLATES = {
 
 export const DEFAULT_SALON = {
   name: 'July Zanin',
-  tagline: 'Beauty Studio',
+  tagline: 'Studio de Beleza',
   phone: '',
   address: '',
   instagram: '',

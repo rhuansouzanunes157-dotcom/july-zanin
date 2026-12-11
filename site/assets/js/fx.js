@@ -1,24 +1,26 @@
+import { LOGO_INTRO } from './brand-art.js';
 // Efeitos visuais leves (abertura, confete, entrada em cascata). Tudo respeita "reduzir movimento".
 export const reduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
 /** Tela de abertura com o monograma. Aparece uma vez por sessão; some sozinha quando a página fica pronta. */
-export function intro({ name = 'July Zanin', sub = 'Beauty Studio', key = 'jz_intro' } = {}) {
+export function intro({ name = 'July Zanin', sub = 'Studio de Beleza', key = 'jz_intro', art = false } = {}) {
   let seen = false; try { seen = !!sessionStorage.getItem(key); sessionStorage.setItem(key, '1'); } catch {}
   if (seen || reduced()) return { done: () => {} };
   const ini = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
   const el = document.createElement('div');
   el.className = 'fx-intro'; el.setAttribute('aria-hidden', 'true');
-  el.innerHTML = `<div class="fx-glow"></div><div class="fx-mark"><svg viewBox="0 0 120 120"><circle class="fx-ring" cx="60" cy="60" r="54"/></svg><span>${ini}</span></div>
+  if (art) el.classList.add('fx-art');
+  el.innerHTML = art ? `<div class="fx-glow"></div>${LOGO_INTRO}` : `<div class="fx-glow"></div><div class="fx-mark"><svg viewBox="0 0 120 120"><circle class="fx-ring" cx="60" cy="60" r="54"/></svg><span>${ini}</span></div>
     <div class="fx-name">${[...name].map((ch, i) => `<i style="--d:${0.35 + i * 0.035}s">${ch === ' ' ? '&nbsp;' : ch}</i>`).join('')}</div><div class="fx-sub">${sub}</div>`;
   document.body.appendChild(el);
   const t0 = performance.now();
   let closed = false;
   const done = () => {
     if (closed) return; closed = true;
-    const wait = Math.max(0, 1150 - (performance.now() - t0));
+    const wait = Math.max(0, (art ? 2050 : 1150) - (performance.now() - t0));
     setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 650); }, wait);
   };
-  setTimeout(done, 2600); // garantia: nunca prende a tela
+  setTimeout(done, art ? 3400 : 2600); // garantia: nunca prende a tela
   return { done };
 }
 

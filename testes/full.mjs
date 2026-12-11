@@ -264,7 +264,7 @@ await step('servicos', async () => {
   await page.click('#sf-ok'); await w(600);
   let s = await db(); const sv = Object.entries(s.services).find(([, x]) => x.name === 'Spa dos pés');
   ok('serviços: criar serviço com descrição e profissional', !!sv && sv[1].price === 95 && sv[1].professionalIds.includes('p_ana'), sv?.[1]);
-  await page.click(`[data-s="${sv[0]}"]`); await page.waitForSelector('#sf');
+  await page.click(`[data-s="${sv[0]}"]:visible`); await page.waitForSelector('#sf');
   await page.fill('#sf [name=price]', '99'); await page.click('#sf-ok'); await w(500);
   s = await db(); ok('serviços: editar preço', s.services[sv[0]].price === 99);
 });

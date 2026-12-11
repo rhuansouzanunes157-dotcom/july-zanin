@@ -658,3 +658,9 @@ label.btn.disabled{opacity:.6;pointer-events:none}
 .svc-card .svc-price { display: grid; justify-items: end; white-space: nowrap; }
 .svc-card > svg { color: var(--muted); flex: none; }
 @media (max-width: 640px) { .svc-cards { display: block; } .svc-table { display: none; } }
+
+/* marca no login */
+.art-logo { display: block; width: min(330px, 80%); height: auto; margin: 0 auto 6px; filter: drop-shadow(0 18px 30px rgba(126, 46, 78, .18)); }
+.art-inner:has(.art-logo) { text-align: center; }
+.art-inner:has(.art-logo) .art-list { text-align: left; }
+.login-card .brand-sym { width: 34px; height: 45px; }

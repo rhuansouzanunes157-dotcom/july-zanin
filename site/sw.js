@@ -1,10 +1,12 @@
 // Service worker: abre o painel e a página de agendamento mesmo sem internet.
 // Os dados continuam vindo do Firebase (que tem cache offline próprio).
-const VERSION = 'jz-v3.2.1';
+const VERSION = 'jz-v3.3.0-marca';
 const SHELL = [
   './', './index.html', './agendar.html', './manifest.webmanifest', './agendar.webmanifest',
   './assets/css/base.css', './assets/css/app.css', './assets/css/agendar.css',
   './assets/img/icon.svg', './assets/img/icon-192.png', './assets/img/icon-512.png',
+  './assets/img/favicon.svg', './assets/img/apple-touch-icon.png', './assets/img/badge-96.png',
+  './assets/img/brand/simbolo-justo.svg', './assets/img/brand/logo.svg',
 ];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -40,7 +42,7 @@ self.addEventListener('push', (e) => {
   let d = {}; try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data?.text() || '' }; }
   e.waitUntil(self.registration.showNotification(d.title || 'Salão', {
     body: d.body || '', tag: d.tag || undefined, renotify: !!d.tag, data: { url: d.url || './index.html' },
-    icon: './assets/img/icon-192.png', badge: './assets/img/icon-192.png', vibrate: [80, 40, 80],
+    icon: './assets/img/icon-192.png', badge: './assets/img/badge-96.png', vibrate: [80, 40, 80],
   }));
 });
 self.addEventListener('notificationclick', (e) => {
