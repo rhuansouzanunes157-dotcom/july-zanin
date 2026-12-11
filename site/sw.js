@@ -1,6 +1,6 @@
 // Service worker: abre o painel e a página de agendamento mesmo sem internet.
 // Os dados continuam vindo do Firebase (que tem cache offline próprio).
-const VERSION = 'jz-v3.2.0';
+const VERSION = 'jz-v3.2.1';
 const SHELL = [
   './', './index.html', './agendar.html', './manifest.webmanifest', './agendar.webmanifest',
   './assets/css/base.css', './assets/css/app.css', './assets/css/agendar.css',

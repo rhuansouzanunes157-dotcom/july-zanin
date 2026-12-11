@@ -649,3 +649,12 @@ label.btn.disabled{opacity:.6;pointer-events:none}
 .su-next{display:flex;flex-wrap:wrap;gap:8px}
 .su-item{border:0;cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:99px;background:var(--primary-50);color:var(--primary-600);font-size:13px;font-weight:600;text-decoration:none}
 .setup-card .link-btn { text-decoration: none; color: var(--muted); font-weight: 500; }
+/* Serviços: cartões no celular, tabela no computador */
+.svc-cards { display: none; padding: 4px 0; }
+.svc-card { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 14px; background: none; border: 0; border-bottom: 1px solid var(--line); text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.svc-card:last-child { border-bottom: 0; }
+.svc-card .grow { min-width: 0; display: grid; gap: 3px; }
+.svc-card .svc-meta { display: block; }
+.svc-card .svc-price { display: grid; justify-items: end; white-space: nowrap; }
+.svc-card > svg { color: var(--muted); flex: none; }
+@media (max-width: 640px) { .svc-cards { display: block; } .svc-table { display: none; } }

@@ -22,7 +22,11 @@ export default {
     el.innerHTML = `
       <div class="toolbar"><label class="switch"><input type="checkbox" id="sv-inact" ${st.showInactive ? 'checked' : ''}> Mostrar inativos</label></div>
       ${list.length ? [...groups].map(([cat, items]) => `<div class="svc-cat">${esc(cat)}</div>
-        <div class="card"><div class="table-wrap"><table class="tbl"><thead><tr><th>Serviço</th><th>Profissionais</th><th class="num">Duração</th><th class="num">Preço</th><th class="num hide-m">Material</th><th class="num">No mês</th></tr></thead><tbody>
+        <div class="card svc-cards">${items.map((s) => `<button type="button" class="svc-card" data-s="${s.id}" style="${s.active === false ? 'opacity:.55' : ''}">
+          <span class="grow"><b>${esc(s.name)}</b>${s.online === false ? ' <span class="badge">só no salão</span>' : ''}${s.active === false ? ' <span class="badge">inativo</span>' : ''}
+            <span class="tiny muted svc-meta">${icon('clock', 13)} ${fmtDuration(s.duration)} · ${count(s.id)} no mês <span class="row" style="gap:3px;display:inline-flex;vertical-align:middle;margin-left:4px">${(s.professionalIds || []).map((pid) => app.pro(pid)).filter(Boolean).map((p) => `<span class="dot" title="${esc(p.name)}" style="--c:${p.color};width:10px;height:10px"></span>`).join('') || '<span class="badge warn">ninguém</span>'}</span></span></span>
+          <span class="svc-price">${s.priceFrom ? '<span class="tiny muted">a partir de</span>' : ''}<b>${money(s.price)}</b></span>${icon('chevR', 16)}</button>`).join('')}</div>
+        <div class="card svc-table"><div class="table-wrap"><table class="tbl"><thead><tr><th>Serviço</th><th>Profissionais</th><th class="num">Duração</th><th class="num">Preço</th><th class="num hide-m">Material</th><th class="num">No mês</th></tr></thead><tbody>
         ${items.map((s) => `<tr class="click" data-s="${s.id}" style="${s.active === false ? 'opacity:.55' : ''}">
           <td><b>${esc(s.name)}</b> ${s.online === false ? '<span class="badge">só no salão</span>' : ''} ${s.active === false ? '<span class="badge">inativo</span>' : ''}${s.description ? `<div class="tiny muted ellipsis" style="max-width:340px">${esc(s.description)}</div>` : ''}</td>
           <td><div class="row" style="gap:4px">${(s.professionalIds || []).map((pid) => app.pro(pid)).filter(Boolean).map((p) => `<span class="dot" title="${esc(p.name)}" style="--c:${p.color};width:14px;height:14px"></span>`).join('') || '<span class="badge warn">ninguém</span>'}</div></td>
