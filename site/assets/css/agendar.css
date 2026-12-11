@@ -313,7 +313,7 @@ body.has-bar { padding-bottom: 92px; }
 .gift-banner span{flex:1;min-width:0}.gift-banner b{display:block}.gift-banner small{color:var(--ink-2);font-size:13px}
 .gift-banner:hover{transform:translateY(-1px);box-shadow:0 6px 18px -10px rgba(194,85,122,.5)}
 .gift-big{border-radius:20px;padding:26px 18px;text-align:center;color:#fff;background:radial-gradient(120% 140% at 0% 0%,#E78FAE 0%,var(--primary) 45%,#8E3A5D 100%);box-shadow:0 14px 34px -14px rgba(160,60,100,.6)}
-.gift-big b{display:block;font-size:40px;line-height:1.1;margin:8px 0;font-family:'Playfair Display',serif}
+.gift-big b{display:block;font-size:40px;line-height:1.1;margin:8px 0;font-family:var(--font-display)}
 .gift-big .gift-code{font-family:ui-monospace,Menlo,monospace;letter-spacing:.1em;font-weight:700;font-size:19px;background:rgba(255,255,255,.18);border-radius:10px;padding:6px 12px;display:inline-block;margin:4px 0}
 .gift-msg{margin-top:10px;font-style:italic;opacity:.95}
 .gift-vals{display:flex;flex-wrap:wrap;gap:8px}.gift-vals button{min-width:88px}
@@ -347,3 +347,11 @@ body.has-bar { padding-bottom: 92px; }
 .unit-opt{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:14px;border-radius:16px;border:1.5px solid var(--primary-100);background:#fff;cursor:pointer;color:var(--ink)}
 .unit-opt>svg:first-child{color:var(--primary)}.unit-opt b{display:block}.unit-opt span{font-size:13px;color:var(--ink-2)}
 .unit-opt:hover{border-color:var(--primary-300)}
+
+/* marca (logo Ateliê) */
+.mini-sym { width: 26px; height: 35px; flex: none; display: block; filter: drop-shadow(0 4px 8px rgba(169, 67, 106, .25)); }
+.hero-logo { display: block; width: min(250px, 66vw); height: auto; margin: 4px auto 6px; filter: drop-shadow(0 16px 26px rgba(126, 46, 78, .14)); animation: heroIn .7s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes heroIn { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+.bk-hero.has-art:not(.compact) h1, .bk-hero.has-art:not(.compact) .tag { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.bk-hero.compact .hero-logo { display: none; }
+@media (prefers-reduced-motion: reduce) { .hero-logo { animation: none; } }

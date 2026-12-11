@@ -68,7 +68,7 @@ export async function myPushEvents() {
 export async function testPush() {
   if (S.demo) {
     const reg = await navigator.serviceWorker?.getRegistration().catch(() => null);
-    const opt = { body: 'Assim chegam os avisos de novo agendamento, cancelamento e comprovante.', icon: 'assets/img/icon-192.png' };
+    const opt = { body: 'Assim chegam os avisos de novo agendamento, cancelamento e comprovante.', icon: 'assets/img/icon-192.png', badge: 'assets/img/badge-96.png' };
     if (reg) await reg.showNotification('Teste de notificação', opt); else new Notification('Teste de notificação', opt);
     return;
   }

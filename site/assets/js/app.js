@@ -321,7 +321,7 @@ async function sweepExpiredDeposits() {
 // Telas: login, primeira configuração, erro
 // ---------------------------------------------------------------------------
 const root = () => document.getElementById('root');
-const INTRO = intro({ name: BRAND.name || 'July Zanin', sub: 'Beauty Studio', key: 'jz_intro_app' });
+const INTRO = intro({ name: BRAND.name || 'July Zanin', sub: BRAND.tagline, key: 'jz_intro_app', art: !!BRAND.art });
 function hideSplash() { document.getElementById('splash')?.remove(); INTRO.done(); }
 
 function showLogin() {
@@ -331,9 +331,9 @@ function showLogin() {
     <div class="login">
       <div class="login-art" aria-hidden="true">
         <div class="art-inner">
-          <div class="brand-mark big">${esc(initialsOf(BRAND.name))}</div>
+          ${BRAND.art ? `<img class="art-logo" src="${BRAND.art.logo}" alt="">` : `<div class="brand-mark big">${esc(initialsOf(BRAND.name))}</div>
           <h2 class="display">${esc(BRAND.name)}</h2>
-          <p>${esc(BRAND.tagline)}</p>
+          <p>${esc(BRAND.tagline)}</p>`}
           <ul class="art-list">
             <li>${icon('calendar')} Agenda de toda a equipe em tempo real</li>
             <li>${icon('whatsapp')} Confirmações e lembretes no WhatsApp</li>
@@ -342,7 +342,7 @@ function showLogin() {
         </div>
       </div>
       <form class="login-card" id="login-form" novalidate>
-        <div class="brand"><div class="brand-mark">${esc(initialsOf(BRAND.name))}</div><div><div class="brand-name">${esc(BRAND.name)}</div><div class="brand-sub">Painel de gestão</div></div></div>
+        <div class="brand">${brandMark(BRAND.name)}<div><div class="brand-name">${esc(BRAND.name)}</div><div class="brand-sub">Painel de gestão</div></div></div>
         <h1>Entrar</h1>
         <label class="field"><span>E-mail</span><input name="email" type="email" autocomplete="username" required></label>
         <label class="field"><span>Senha</span><input name="pass" type="password" autocomplete="current-password" required></label>
@@ -376,6 +376,10 @@ function showLogin() {
     catch (err) { document.getElementById('login-err').textContent = friendlyError(err); }
   });
 }
+/** Marca do salão: o símbolo da logo quando existe, senão as iniciais. */
+function brandMark(name) {
+  return BRAND.art ? `<img class="brand-sym" src="${BRAND.art.symbol}" alt="">` : `<div class="brand-mark">${esc(initialsOf(name))}</div>`;
+}
 function initialsOf(n) { const p = String(n).trim().split(/\s+/); return ((p[0]?.[0] || '') + (p[1]?.[0] || '')).toUpperCase(); }
 
 function showFatal(msg, withLogout) {
@@ -390,7 +394,7 @@ function showFatal(msg, withLogout) {
 function showFirstSetup() {
   hideSplash();
   root().innerHTML = `<div class="center-screen"><form class="card card-pad stack" id="fs" style="max-width:520px;width:100%">
-    <div class="brand"><div class="brand-mark">${esc(initialsOf(BRAND.name))}</div><div><div class="brand-name">Configuração inicial</div><div class="brand-sub">primeiro acesso</div></div></div>
+    <div class="brand">${brandMark(BRAND.name)}<div><div class="brand-name">Configuração inicial</div><div class="brand-sub">primeiro acesso</div></div></div>
     <p class="muted">Este login será a <b>administradora</b> do salão, com acesso total. Depois você cadastra a equipe e libera o acesso de cada uma.</p>
     <label class="field"><span>Nome do salão</span><input name="salon" value="${esc(BRAND.name)}" required></label>
     <label class="field"><span>Seu nome</span><input name="name" required placeholder="Ex.: July Zanin"></label>
@@ -477,7 +481,7 @@ function setupInstall() {
 function renderBrand() {
   const b = document.getElementById('brand');
   if (!b) return;
-  b.innerHTML = `<div class="brand-mark">${esc(initialsOf(S.salon.name || BRAND.name))}</div><div><div class="brand-name">${esc(S.salon.name || BRAND.name)}</div><div class="brand-sub">${esc(S.salon.tagline || BRAND.tagline)}</div></div>`;
+  b.innerHTML = `${brandMark(S.salon.name || BRAND.name)}<div><div class="brand-name">${esc(S.salon.name || BRAND.name)}</div><div class="brand-sub">${esc(S.salon.tagline || BRAND.tagline)}</div></div>`;
   document.title = `${S.salon.name || BRAND.name} — Painel`;
 }
 

@@ -24,7 +24,7 @@ const PHONE_KEY = 'jz_last_phone';
 
 function bookingUrl() { return BRAND.bookingUrl || location.href.split('#')[0]; }
 
-const INTRO = intro({ name: BRAND.name || 'July Zanin', sub: 'Beauty Studio', key: 'jz_intro_bk' });
+const INTRO = intro({ name: BRAND.name || 'July Zanin', sub: BRAND.tagline, key: 'jz_intro_bk', art: !!BRAND.art });
 async function boot() {
   const { db, auth, demo } = await initData();
   S.db = db; S.demo = demo;
@@ -139,13 +139,13 @@ function render() {
   document.body.classList.toggle('has-bar', flow && S.cart.length > 0);
   root().innerHTML = `
     <div class="bk-top"><div class="in">
-      <a class="mini" href="#" data-home><span class="mini-logo">${s.logo ? `<img src="${esc(s.logo)}" alt="">` : esc(initials(s.name || BRAND.name))}</span><b>${esc(s.name || BRAND.name)}</b></a>
+      <a class="mini" href="#" data-home>${s.logo ? `<span class="mini-logo"><img src="${esc(s.logo)}" alt=""></span>` : BRAND.art ? `<img class="mini-sym" src="${BRAND.art.symbol}" alt="">` : `<span class="mini-logo">${esc(initials(s.name || BRAND.name))}</span>`}<b>${esc(s.name || BRAND.name)}</b></a>
       <button class="pill ${S.view === 'meus' ? 'on' : ''}" data-view="${S.view === 'meus' ? 'novo' : 'meus'}">${S.view === 'meus' ? `${icon('plus', 15)} Agendar` : `${icon('calendar', 15)} Meus horários`}</button>
     </div></div>
-    <header class="bk-hero ${S.view !== 'novo' || S.step !== 'servico' ? 'compact' : ''}">
+    <header class="bk-hero ${S.view !== 'novo' || S.step !== 'servico' ? 'compact' : ''} ${!s.logo && BRAND.art ? 'has-art' : ''}">
       <div class="hero-bg" aria-hidden="true"><i></i><i></i><i></i></div>
       <div class="hero-in">
-        <div class="brand-mark">${s.logo ? `<img src="${esc(s.logo)}" alt="">` : esc(initials(s.name || BRAND.name))}</div>
+        ${!s.logo && BRAND.art ? `<img class="hero-logo" src="${BRAND.art.logo}" alt="">` : `<div class="brand-mark">${s.logo ? `<img src="${esc(s.logo)}" alt="">` : esc(initials(s.name || BRAND.name))}</div>`}
         <h1>${esc(s.name || BRAND.name)}</h1>
         <div class="tag">${esc(s.tagline || BRAND.tagline)}</div>
         ${hrs ? `<div class="open ${hrs.open ? 'on' : ''}"><i></i>${esc(hrs.text)}</div>` : ''}
